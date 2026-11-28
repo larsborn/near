@@ -35,3 +35,42 @@ func TestWatcherClosesWithAFullQueue(t *testing.T) {
 		t.Fatal("Close did not return with the event queue full")
 	}
 }
+
+// Saving the cache may only move the journal positions forward while a
+// watcher has been applying every change since they were taken. After a
+// build nothing was watched during the walk, so the positions from before
+// it must stand: the next catch-up replays that stretch.
+func TestJournalPositionsStandWithoutAWatcher(t *testing.T) {
+	dir := t.TempDir()
+	ix := newIndex()
+	ix.roots = []string{dir}
+	ix.cacheFile = filepath.Join(t.TempDir(), "index.gob")
+	ix.Build()
+	vol := journalVolume(dir)
+	before, ok := ix.journals[vol]
+	if !ok {
+		t.Skip("no change journal on " + vol)
+	}
+	for i := 0; i < 50; i++ { // changes nobody is watching
+		os.WriteFile(filepath.Join(dir, fmt.Sprintf("late%02d", i)), nil, 0o644)
+	}
+	if err := ix.saveCache(); err != nil {
+		t.Fatal(err)
+	}
+	if after := ix.journals[vol]; after.Next != before.Next {
+		t.Fatalf("the journal position moved %d -> %d past changes the index never saw", before.Next, after.Next)
+	}
+	// The catch-up finds them, and from then on a running watcher keeps
+	// the positions current.
+	ix.StartWatch()
+	defer ix.StopWatch()
+	if _, err := ix.CatchUp(); err != nil {
+		t.Fatal(err)
+	}
+	if ix.Count() != 50 {
+		t.Errorf("after the catch-up the index holds %d names, want 50", ix.Count())
+	}
+	if !ix.journalsLive {
+		t.Error("with a watcher running through the catch-up the positions are live")
+	}
+}

@@ -394,9 +394,12 @@ func (a *App) dispatch(ev tcell.Event) {
 	case *tcell.EventMouse:
 		a.handleMouse(ev)
 	case *EventSearchResult:
-		if len(a.dialogs) > 0 {
-			if d, ok := a.top().(*SearchDialog); ok {
+		// Not only when it is on top: with its menu open over it the
+		// result would be dropped and the dialog would wait for ever.
+		for _, dlg := range a.dialogs {
+			if d, ok := dlg.(*SearchDialog); ok {
 				d.apply(a, ev)
+				break
 			}
 		}
 	}
@@ -960,13 +963,19 @@ func (a *App) doAction(action string) {
 	case "unselect_all":
 		t.Selected = map[string]bool{}
 	case "new_tab":
-		nt := newTab(t.Path)
+		// Inside an archive the tab's path is the archive file; the new
+		// tab opens the directory it is in, on the archive.
+		nt := newTab(t.diskDir())
 		nt.Sort, nt.SortRev = t.Sort, t.SortRev
 		p := a.panel()
 		p.Tabs = append(p.Tabs[:p.Active+1], append([]*Tab{nt}, p.Tabs[p.Active+1:]...)...)
 		p.Active++
 		a.loadTab(nt)
-		nt.Cursor = t.Cursor
+		if t.Zip != nil {
+			nt.SetCursorOn(filepath.Base(t.Zip.archive))
+		} else {
+			nt.Cursor = t.Cursor
+		}
 	case "close_tab":
 		p := a.panel()
 		if len(p.Tabs) == 1 {
@@ -991,6 +1000,9 @@ func (a *App) doAction(action string) {
 	case "edit":
 		a.editCurrent()
 	case "edit_new":
+		if a.inArchive("creating a file") {
+			return
+		}
 		a.input("Edit new file", "File name:", "", func(name string) {
 			if name = strings.TrimSpace(name); name == "" {
 				return
@@ -999,6 +1011,9 @@ func (a *App) doAction(action string) {
 			a.editFileThen(name, false, func() { a.reloadAll(); a.tab().SetCursorOn(filepath.Base(name)) })
 		})
 	case "edit_external":
+		if a.inArchive("editing") {
+			return
+		}
 		if e := t.Current(); e != nil && !e.IsUp && !e.IsDir {
 			a.editFileThen(filepath.Join(t.Path, e.Name), true, nil)
 		}
@@ -1078,7 +1093,7 @@ func (a *App) doAction(action string) {
 			if strings.TrimSpace(s) == "" {
 				return
 			}
-			a.runShell(a.expandPlaceholders(s), a.tab().Path, true, false)
+			a.runShell(a.expandPlaceholders(s), a.tab().diskDir(), true, false)
 		})
 	case "insert_name":
 		if e := t.Current(); e != nil && !e.IsUp {

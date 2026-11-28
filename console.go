@@ -27,6 +27,7 @@ type Console struct {
 	st      tcell.Style
 	base    tcell.Style
 	esc     []byte // escape sequence being collected
+	tail    []byte // the start of a character whose rest has not arrived yet
 	cr      bool   // a bare \r was seen: next text overwrites the line
 }
 
@@ -98,12 +99,23 @@ func (c *Console) Feed(data []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.scroll = 0
+	if len(c.tail) > 0 {
+		data = append(c.tail, data...)
+		c.tail = nil
+	}
 	for len(data) > 0 {
 		if c.esc != nil {
 			c.esc = append(c.esc, data[0])
 			data = data[1:]
 			c.escapeLocked()
 			continue
+		}
+		// A pipe read ends wherever it ends, also in the middle of a
+		// character; its first bytes wait for the rest instead of being
+		// shown as two replacement marks.
+		if !utf8.FullRune(data) {
+			c.tail = append([]byte(nil), data...)
+			break
 		}
 		r, size := utf8.DecodeRune(data)
 		data = data[size:]

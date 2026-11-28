@@ -166,7 +166,9 @@ cancelled overwrite keeps the old file; `moveTree` merges directory onto directo
 clears a destination first; `renameMany` undoes a batch that fails
 (`decisions/copies-are-written-beside-the-destination.md`, `move-overwrite-merges-directories.md`).
 Paths from a listing go through `absPath` (no expansion), typed ones through `userPath`
-(`decisions/typed-paths-expand-listed-paths-do-not.md`).
+(`decisions/typed-paths-expand-listed-paths-do-not.md`). "Only newer" is `copyFlags.OnlyNewer`,
+asked per file by `copyFlags.replaces` — never once per directory. Extracting from a zip
+(`extractTo` → `extractPlan`) goes through the same "Destination exists" box and policy.
 **Other long operations** (delete, content compare) still run synchronously in the event loop
 and call `a.progress(title, item, -1, -1)`, which redraws and returns false if Esc is queued.
 That poll (`escPending`, also used by the slow-directory box) drops keys but keeps every
@@ -210,6 +212,9 @@ with one watch per directory, capped by `search_watch_max_dirs`. Events are batc
 applied as remove+add (idempotent), overflow triggers a rebuild. On Windows the tests exercise
 both backends (`TestWatcherNative`, `TestWatcherPortable`); the fsnotify path is what Linux runs.
 Cache is a gob of the map in the config dir; an old-format cache is rejected and rebuilt.
+`saveCache` moves those positions to "now" only while `journalsLive` — a working watcher has
+applied everything since they were taken; after `Build` they stay at the pre-walk marks until
+the `CatchUp` that follows (`decisions/journal-positions-move-only-under-a-watcher.md`).
 The cache also stores a change-journal position per volume (`journalPos`); on Windows
 `startIndex` runs `Index.CatchUp` (`usn_windows.go`: unprivileged USN journal read, which
 strips names, so changed *parent directories* are resolved by file id and reconciled with
@@ -232,6 +237,9 @@ has the breakdown of what is left and how to measure it.
 
 **Editor** (`editor.go`): lines as `[][]rune`; every mutation goes through `edit(r1,c1,r2,c2,ins)`
 which returns an `editRec`; undo/redo replay those records, consecutive typing is merged.
+A file that is not valid UTF-8 is read and written as Windows-1252 (`cp1252`, `decode1252` /
+`encode1252`, byte-exact for all 256 values); saving goes through `writeFileSafely` (temp file
+and rename, in place as a fallback) — `decisions/editor-keeps-a-files-encoding.md`.
 
 **Platform files** use build tags: `platform_windows.go`/`platform_other.go` (hidden attribute,
 drives/mounts, open-with-OS, shell), `watch_windows.go`/`watch_other.go`.

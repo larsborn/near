@@ -228,16 +228,28 @@ func (q *transferQueue) run(t *transfer) {
 			break
 		}
 		flags := t.flags
-		if t.policy == "Only newer" {
-			flags.Overwrite = newerThan(j.src, j.dst)
-		}
-		// An existing file is skipped unless overwriting; an existing
-		// directory is merged when copying and skipped when moving.
-		if st, exists := os.Lstat(j.dst); exists == nil && !flags.Overwrite && !sameFile(j.src, j.dst) && (t.move || !st.IsDir()) {
-			t.mu.Lock()
-			t.filesDone++
-			t.mu.Unlock()
-			continue
+		flags.OnlyNewer = t.policy == "Only newer"
+		// What is already there decides whether this entry is done at all.
+		// An existing file is skipped unless it is to be replaced. Two
+		// directories are merged — always by a copy, by a move only when
+		// its files are judged one by one ("Only newer") — and the rule
+		// is then applied to each file inside, never to the directory as
+		// a whole: its own time says nothing about the files in it.
+		if st, exists := os.Lstat(j.dst); exists == nil && !flags.Overwrite && !sameFile(j.src, j.dst) {
+			si, serr := os.Lstat(j.src)
+			var skip bool
+			switch {
+			case serr == nil && si.IsDir() && st.IsDir():
+				skip = t.move && !flags.OnlyNewer
+			default:
+				skip = !flags.replaces(j.src, j.dst)
+			}
+			if skip {
+				t.mu.Lock()
+				t.filesDone++
+				t.mu.Unlock()
+				continue
+			}
 		}
 		job := j
 		pf := func(item string, done, total int64) bool {
@@ -312,6 +324,14 @@ func (a *App) transferDone(t *transfer) {
 	if len(a.dialogs) > 0 {
 		if d, ok := a.top().(*TransferDialog); ok && d.t == t {
 			a.pop()
+		}
+	}
+	// The directories it wrote to (and, for a move, took from) may be
+	// cached listings of a network drive that is not on screen right now.
+	for _, j := range s.jobs {
+		a.dirs.drop(filepath.Dir(j.dst))
+		if s.move {
+			a.dirs.drop(filepath.Dir(j.src))
 		}
 	}
 	a.reloadAll()

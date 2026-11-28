@@ -96,10 +96,10 @@ func (a *App) runCommandLine(terminal bool) {
 	}
 	expanded := a.expandPlaceholders(line)
 	if terminal || a.isInteractive(line) {
-		a.runShell(expanded, a.tab().Path, a.cfg.CommandWait, false)
+		a.runShell(expanded, a.tab().diskDir(), a.cfg.CommandWait, false)
 		return
 	}
-	a.runInConsole(expanded, a.tab().Path)
+	a.runInConsole(expanded, a.tab().diskDir())
 }
 
 // handleCd implements "cd", "cd <dir>" and (on Windows) "d:" without a

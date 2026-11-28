@@ -6,9 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/mattn/go-runewidth"
+	"golang.org/x/text/encoding/charmap"
 )
 
 // Editor is the built-in full-screen text editor, modelled on FAR's.
@@ -24,6 +26,7 @@ type Editor struct {
 	modified  bool
 	crlf      bool
 	bom       bool
+	cp1252    bool // the file is not UTF-8: read, and written back, as Windows-1252
 	finalNL   bool
 	overwrite bool
 	tabSize   int
@@ -75,7 +78,15 @@ func newEditor(path string, tabSize int) (*Editor, error) {
 		e.bom = true
 		data = data[3:]
 	}
+	// A file that is not valid UTF-8 is taken to be Windows-1252, in which
+	// every byte is a character, and is written back the same way. Reading
+	// it as UTF-8 regardless turned each such byte into U+FFFD, and saving
+	// — even without a change — wrote that into the file.
 	text := string(data)
+	if !utf8.Valid(data) {
+		e.cp1252 = true
+		text = decode1252(data)
+	}
 	e.crlf = strings.Contains(text, "\r\n")
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	e.finalNL = strings.HasSuffix(text, "\n") || text == ""
@@ -106,8 +117,64 @@ func (e *Editor) text() string {
 	return s
 }
 
+// encoded is the file's contents in the encoding it was read in.
+func (e *Editor) encoded() ([]byte, error) {
+	if !e.cp1252 {
+		return []byte(e.text()), nil
+	}
+	return encode1252(e.text())
+}
+
+// decode1252 reads bytes as Windows-1252. Five byte values have no
+// character there; they are kept as the control characters of the same
+// number, so that every byte survives being read and written back.
+func decode1252(data []byte) string {
+	var b strings.Builder
+	b.Grow(len(data) + len(data)/8)
+	for _, c := range data {
+		r := charmap.Windows1252.DecodeByte(c)
+		if r == utf8.RuneError {
+			r = rune(c)
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// encode1252 is the reverse; it fails on a character the encoding lacks.
+func encode1252(s string) ([]byte, error) {
+	out := make([]byte, 0, len(s))
+	for _, r := range s {
+		if c, ok := charmap.Windows1252.EncodeRune(r); ok {
+			out = append(out, c)
+			continue
+		}
+		switch r {
+		case 0x81, 0x8D, 0x8F, 0x90, 0x9D:
+			out = append(out, byte(r))
+		default:
+			return nil, fmt.Errorf("%q cannot be written in Windows-1252", r)
+		}
+	}
+	return out, nil
+}
+
 func (e *Editor) save(a *App, path string) bool {
-	if err := os.WriteFile(path, []byte(e.text()), 0o644); err != nil {
+	data, err := e.encoded()
+	if err != nil {
+		// Something was typed that the file's encoding has no byte for.
+		a.confirm("Not representable in Windows-1252",
+			[]string{"The text now contains characters this file's encoding cannot hold.",
+				"Saving as UTF-8 keeps them, and changes how the existing", "accented characters are stored."},
+			[]string{"Cancel", "Save as UTF-8"}, func(r int) {
+				if r == 1 {
+					e.cp1252 = false
+					e.save(a, path)
+				}
+			})
+		return false
+	}
+	if err := writeFileSafely(path, data); err != nil {
 		a.setErr(err)
 		return false
 	}
@@ -115,6 +182,43 @@ func (e *Editor) save(a *App, path string) bool {
 	e.modified, e.saved, e.isNew = false, true, false
 	a.setStatus("Saved " + path)
 	return true
+}
+
+// writeFileSafely replaces a file's contents without a moment in which the
+// old ones are gone and the new ones not yet there: it writes a temporary
+// file beside it and renames. Writing in place lost the file when the
+// write failed half way (a full disk, a share that went away). Where that
+// is not possible — no right to create files there, a target that will not
+// be replaced — it writes in place as before. A symbolic link is followed,
+// so the file it points to is written, not the link replaced.
+func writeFileSafely(path string, data []byte) error {
+	target := path
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		target = real
+	}
+	mode := os.FileMode(0o644)
+	if st, err := os.Stat(target); err == nil {
+		mode = st.Mode().Perm()
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(target), copyPartPrefix+"*")
+	if err != nil {
+		return os.WriteFile(target, data, mode)
+	}
+	part := tmp.Name()
+	_, werr := tmp.Write(data)
+	if cerr := tmp.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		os.Remove(part)
+		return werr
+	}
+	_ = os.Chmod(part, mode)
+	if err := os.Rename(part, target); err != nil {
+		os.Remove(part)
+		return os.WriteFile(target, data, mode)
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------- positions
@@ -274,6 +378,11 @@ func (e *Editor) moveWith(shift bool, move func()) {
 // ---------------------------------------------------------------- insertion
 
 func (e *Editor) insert(s string, typing bool) {
+	// Lines are split at "\n" only, so a carriage return would become part
+	// of the text: the Windows clipboard has "\r\n" between lines.
+	if strings.Contains(s, "\r") {
+		s = strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
+	}
 	if e.deleteSelection() {
 		typing = false
 	}
@@ -383,7 +492,10 @@ func (e *Editor) find(a *App, backwards bool) bool {
 		var idx int
 		switch {
 		case step == 0 && !backwards:
-			from := len(string(e.lines[r][:e.col])) + 1
+			// From the cursor itself: after a match it stands at the
+			// match's end, so one further would skip a match that starts
+			// right there ("," in "a,,b").
+			from := len(string(e.lines[r][:e.col]))
 			if from > len(line) {
 				idx = -1
 			} else {
@@ -393,7 +505,13 @@ func (e *Editor) find(a *App, backwards bool) bool {
 				}
 			}
 		case step == 0 && backwards:
-			upto := len(string(e.lines[r][:e.col]))
+			// Up to where the current match begins, or it would be found
+			// again and again.
+			col := e.col
+			if e.selected && e.anchor[0] == r && e.anchor[1] < col {
+				col = e.anchor[1]
+			}
+			upto := len(string(e.lines[r][:col]))
 			if upto > len(line) {
 				upto = len(line)
 			}
@@ -604,9 +722,21 @@ func (e *Editor) HandleKey(a *App, ev *tcell.EventKey) {
 		e.save(a, e.path)
 	case "Shift+F2":
 		a.input("Save as", "File name:", e.path, func(p string) {
-			if p = strings.TrimSpace(p); p != "" {
-				e.save(a, userPath(filepath.Dir(e.path), p))
+			if p = strings.TrimSpace(p); p == "" {
+				return
 			}
+			target := userPath(filepath.Dir(e.path), p)
+			// Another file of that name is not overwritten without asking.
+			if _, err := os.Lstat(target); err == nil && !sameFile(target, e.path) {
+				a.confirm("File exists", []string{fitRight(target, 60), "", "Overwrite it with this text?"},
+					[]string{"Cancel", "Overwrite"}, func(r int) {
+						if r == 1 {
+							e.save(a, target)
+						}
+					})
+				return
+			}
+			e.save(a, target)
 		})
 	case "F7":
 		e.askFind(a, false)
@@ -767,6 +897,9 @@ func (e *Editor) Draw(a *App) {
 	if e.crlf {
 		eol = "CRLF"
 	}
+	if e.cp1252 {
+		eol += "  CP1252"
+	}
 	mode := "Ins"
 	if e.overwrite {
 		mode = "Ovr"
@@ -843,4 +976,7 @@ const editorHelp = `near editor keys (modelled on FAR's editor)
   Tab                                 Insert a tab character
   Enter                               New line, keeping the indentation
 
-Line endings (LF or CRLF) and a UTF-8 byte order mark are preserved on save.`
+Line endings (LF or CRLF) and a UTF-8 byte order mark are preserved on save.
+A file that is not UTF-8 is edited as Windows-1252 (the title says CP1252)
+and saved the same way; if you type something that encoding cannot hold,
+saving asks whether to switch the file to UTF-8.`

@@ -121,14 +121,15 @@ func (a *App) showDirHistory() {
 			return false
 		}
 		path := d.Items[d.Cursor].Data.(string)
-		switch keyName(ev) {
-		case a.keyFor("new_tab"): // whatever that action is bound to
+		if a.keymap[keyName(ev)] == "new_tab" { // whatever keys that action is bound to
 			a.pop()
 			a.doAction("new_tab")
 			if err := a.navigate(a.tab(), path, ""); err != nil {
 				a.setErr(err)
 			}
 			return true
+		}
+		switch keyName(ev) {
 		case "Shift+Enter", "Ctrl+Enter":
 			a.pop()
 			if err := a.navigate(a.other(), path, ""); err != nil {

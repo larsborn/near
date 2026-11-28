@@ -148,12 +148,16 @@ func (d *SearchDialog) HandleKey(a *App, ev *tcell.EventKey) {
 		d.showMenu(a)
 		return
 	}
+	if a.keymap[name] == "new_tab" { // any key bound to it, not only the first
+		d.open(a, true)
+		return
+	}
 	switch name {
 	case "Esc":
 		a.pop()
 	case "Enter":
 		d.open(a, false)
-	case a.keyFor("new_tab"), "Shift+Enter", "Ctrl+Enter": // the bound new-tab key, whatever it is
+	case "Shift+Enter", "Ctrl+Enter":
 		d.open(a, true)
 	case "Ctrl+R", "F5":
 		a.rebuildIndex()

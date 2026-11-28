@@ -33,12 +33,24 @@ func isSubPath(parent, child string) bool {
 }
 
 // copyFlags tune copyTree: Deref copies what symbolic links point to,
-// KeepTimes preserves modification times.
+// KeepTimes preserves modification times. Overwrite replaces whatever is in
+// the way; OnlyNewer replaces a file only when the source is newer, and is
+// asked about every file, not once for the directory the files are in.
 type copyFlags struct {
 	Overwrite bool
+	OnlyNewer bool
 	Deref     bool
 	KeepTimes bool
 }
+
+// replaces reports whether src may take the place of the existing dst.
+func (f copyFlags) replaces(src, dst string) bool {
+	return f.Overwrite || f.OnlyNewer && newerThan(src, dst)
+}
+
+// errDstExists is what a move reports for an entry it left alone because
+// the destination has one already; merging a directory steps over it.
+var errDstExists = errors.New("exists")
 
 // copyTree copies a file, symlink or directory tree from src to dst.
 func copyTree(src, dst string, flags copyFlags, progress progressFn) error {
@@ -61,7 +73,6 @@ func copyNode(src, dst string, info os.FileInfo, flags copyFlags, progress progr
 	if !progress(src, -1, -1) {
 		return errCancelled
 	}
-	overwrite := flags.Overwrite
 	if flags.Deref && info.Mode()&os.ModeSymlink != 0 {
 		target, err := os.Stat(src)
 		if err != nil {
@@ -76,7 +87,7 @@ func copyNode(src, dst string, info os.FileInfo, flags copyFlags, progress progr
 			return err
 		}
 		if _, err := os.Lstat(dst); err == nil {
-			if !overwrite {
+			if !flags.replaces(src, dst) {
 				return nil
 			}
 			if err := os.RemoveAll(dst); err != nil {
@@ -106,7 +117,7 @@ func copyNode(src, dst string, info os.FileInfo, flags copyFlags, progress progr
 		}
 		return nil
 	default:
-		if _, err := os.Lstat(dst); err == nil && !overwrite {
+		if _, err := os.Lstat(dst); err == nil && !flags.replaces(src, dst) {
 			return nil
 		}
 		return copyFile(src, dst, info, flags.KeepTimes, progress)
@@ -185,13 +196,13 @@ func copyFile(src, dst string, info os.FileInfo, keepTimes bool, progress progre
 // moveTree renames src to dst, falling back to copy and delete across
 // devices.
 func moveTree(src, dst string, flags copyFlags, progress progressFn) error {
-	overwrite := flags.Overwrite
 	if !progress(src, -1, -1) {
 		return errCancelled
 	}
 	if di, err := os.Lstat(dst); err == nil {
-		if !overwrite {
-			return fmt.Errorf("%s exists", filepath.Base(dst))
+		exists := fmt.Errorf("%s %w", filepath.Base(dst), errDstExists)
+		if !flags.Overwrite && !flags.OnlyNewer {
+			return exists
 		}
 		if sameFile(src, dst) {
 			return os.Rename(src, dst)
@@ -209,6 +220,8 @@ func moveTree(src, dst string, flags copyFlags, progress progressFn) error {
 			return mergeMove(src, dst, flags, progress)
 		case si.IsDir() != di.IsDir():
 			return fmt.Errorf("%s: a file and a directory cannot replace each other", filepath.Base(dst))
+		case !flags.replaces(src, dst):
+			return exists // "Only newer", and this one is not
 		}
 	}
 	if err := os.Rename(src, dst); err == nil {
@@ -230,10 +243,18 @@ func mergeMove(src, dst string, flags copyFlags, progress progressFn) error {
 	if err != nil {
 		return err
 	}
+	stayed := false
 	for _, de := range des {
-		if err := moveTree(filepath.Join(src, de.Name()), filepath.Join(dst, de.Name()), flags, progress); err != nil {
+		err := moveTree(filepath.Join(src, de.Name()), filepath.Join(dst, de.Name()), flags, progress)
+		switch {
+		case errors.Is(err, errDstExists):
+			stayed = true // not newer than what is there: it stays in the source
+		case err != nil:
 			return err
 		}
+	}
+	if stayed {
+		return nil // the source still holds what was not moved
 	}
 	return os.Remove(src)
 }

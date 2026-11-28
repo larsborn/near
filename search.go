@@ -46,6 +46,12 @@ type Index struct {
 	dirty     bool
 	lastSave  time.Time
 
+	// journalsLive says that a working watcher has applied every change
+	// since the positions in journals were taken. Only then may saving the
+	// cache move them to "now"; otherwise it would skip changes nobody
+	// applied (the whole walk of a rebuild, for one).
+	journalsLive bool
+
 	flat        *flatIndex // fast search view, rebuilt in the background
 	flatBusy    bool
 	flatAgain   bool
@@ -266,6 +272,7 @@ func (ix *Index) Build() {
 	ix.mu.Lock()
 	ix.dirs, ix.count, ix.err, ix.builtAt = dirs, count, firstErr, time.Now()
 	ix.journals, ix.catchUp = marks, ""
+	ix.journalsLive = false // taken before the walk, and nothing watched during it
 	ix.dirty = true
 	ix.mu.Unlock()
 	ix.rebuildFlat()
@@ -337,6 +344,10 @@ func (ix *Index) RebuildAsync() {
 		ix.post(&EventIndexDone{})
 		if ix.watch {
 			ix.StartWatch()
+			// What changed during the walk in directories already walked:
+			// replayed from the journal positions taken before it, now
+			// that the watcher covers everything after.
+			_, _ = ix.CatchUp()
 		}
 		_ = ix.saveCache()
 	}()
@@ -438,6 +449,7 @@ func (ix *Index) LoadCache() error {
 	ix.mu.Lock()
 	ix.dirs, ix.count, ix.builtAt, ix.dirty = c.Dirs, c.Count, c.BuiltAt, false
 	ix.journals = c.Journals
+	ix.journalsLive = false // as of the last run; the catch-up brings them up to date
 	ix.mu.Unlock()
 	go ix.rebuildFlat()
 	return nil
@@ -452,7 +464,7 @@ func (ix *Index) LoadCache() error {
 func (ix *Index) refreshJournals() {
 	ix.mu.RLock()
 	roots := append([]string{}, ix.roots...)
-	have := len(ix.journals) > 0 && ix.dirty
+	have := len(ix.journals) > 0 && ix.dirty && ix.journalsLive && ix.watcher != nil && ix.watchErr == nil
 	ix.mu.RUnlock()
 	if !have {
 		return
@@ -521,6 +533,9 @@ func (ix *Index) CatchUp() (changed int, err error) {
 	changed = ix.syncDirs(dirs)
 	ix.mu.Lock()
 	ix.journals = newPos
+	// Live from here on if a watcher was already running while the journal
+	// was read (it is started first): it has everything after these positions.
+	ix.journalsLive = ix.watcher != nil && ix.watchErr == nil
 	ix.dirty = true
 	ix.catchUp = fmt.Sprintf("caught up from the change journal: %s directories changed since the last run", groupDigits(int64(changed)))
 	ix.mu.Unlock()
@@ -827,6 +842,7 @@ func (ix *Index) StopWatch() {
 	ix.mu.Lock()
 	w, stop, done := ix.watcher, ix.watchStop, ix.watchDone
 	ix.watcher, ix.watchStop, ix.watchDone = nil, nil, nil
+	ix.journalsLive = false
 	ix.mu.Unlock()
 	if w == nil {
 		return
@@ -897,24 +913,34 @@ func (ix *Index) apply(batch []fsEvent) {
 
 	ix.mu.Lock()
 	var adds []flatAdd
-	var prefixes []string
+	gone := map[string]bool{} // directories removed, whose subtrees go with them
 	for p := range removes {
 		isDir, moved := ix.removeNameLocked(p)
 		if moved != nil {
 			adds = append(adds, *moved)
 		}
 		if isDir {
-			prefixes = append(prefixes, p+string(filepath.Separator))
+			gone[p] = true
 		}
 	}
-	if len(prefixes) > 0 {
+	if len(gone) > 0 {
+		// Every indexed directory is dropped if it or one of its parents is
+		// gone. Walking up from each directory costs its depth; comparing
+		// each against every removed prefix cost (directories x removals),
+		// which for a deleted tree of a few thousand directories held this
+		// lock for seconds.
 		for d, names := range ix.dirs {
-			for _, pre := range prefixes {
-				if strings.HasPrefix(d, pre) || d == pre[:len(pre)-1] {
+			for x := d; ; {
+				if gone[x] {
 					ix.count -= names.count()
 					delete(ix.dirs, d)
 					break
 				}
+				parent := filepath.Dir(x)
+				if parent == x {
+					break
+				}
+				x = parent
 			}
 		}
 	}

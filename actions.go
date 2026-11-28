@@ -109,17 +109,12 @@ func (a *App) copyOrMove(move bool) {
 			a.setErr(fmt.Errorf("moving out of an archive is not possible; F5 extracts a copy"))
 			return
 		}
-		a.copyMoveDialog(false, targets, a.other().diskDir(), func(dst string, _ copyOptions) {
+		a.copyMoveDialog(false, targets, a.other().diskDir(), func(dst string, opts copyOptions) {
 			dst = strings.TrimSpace(dst)
 			if dst == "" {
 				return
 			}
-			dst = userPath(a.other().diskDir(), dst)
-			if err := os.MkdirAll(dst, 0o755); err != nil {
-				a.setErr(err)
-				return
-			}
-			a.extractToDir(t, targets, dst)
+			a.extractTo(t, targets, userPath(a.other().diskDir(), dst), opts.Policy)
 		})
 		return
 	}

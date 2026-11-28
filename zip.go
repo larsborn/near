@@ -69,8 +69,8 @@ func readZip(archive string) ([]zipItem, error) {
 		items = append(items, it)
 	}
 	for _, f := range r.File {
-		name := strings.Trim(path.Clean(strings.ReplaceAll(f.Name, `\`, "/")), "/")
-		if name == "" || name == "." || strings.HasPrefix(name, "../") {
+		name := zipName(f)
+		if name == "" || name == "." || name == ".." || strings.HasPrefix(name, "../") {
 			continue // nothing outside the archive's own tree
 		}
 		isDir := f.FileInfo().IsDir()
@@ -240,6 +240,47 @@ func cleanZipTemp() {
 	}
 }
 
+// zipName is an entry's path as NEAR shows it: forward slashes, cleaned,
+// nothing leading or trailing.
+func zipName(f *zip.File) string {
+	return strings.Trim(path.Clean(strings.ReplaceAll(f.Name, `\`, "/")), "/")
+}
+
+// extractFile writes one entry of an open archive to dst. Like a copy it
+// goes to a temporary file first, so an extraction that fails half way
+// leaves a file that was already there as it was.
+func extractFile(f *zip.File, dst string) error {
+	rc, err := f.Open()
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	out, err := os.CreateTemp(filepath.Dir(dst), copyPartPrefix+"*")
+	if err != nil {
+		return err
+	}
+	part := out.Name()
+	if _, err := io.Copy(out, rc); err != nil {
+		out.Close()
+		os.Remove(part)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		os.Remove(part)
+		return err
+	}
+	_ = os.Chmod(part, 0o644)
+	_ = os.Chtimes(part, f.Modified, f.Modified)
+	if err := os.Rename(part, dst); err != nil {
+		os.Remove(part)
+		return err
+	}
+	return nil
+}
+
 // extractOne writes one file out of an archive to dst.
 func extractOne(archive, name, dst string) error {
 	r, err := zip.OpenReader(archive)
@@ -248,30 +289,9 @@ func extractOne(archive, name, dst string) error {
 	}
 	defer r.Close()
 	for _, f := range r.File {
-		if strings.Trim(path.Clean(strings.ReplaceAll(f.Name, `\`, "/")), "/") != name || f.FileInfo().IsDir() {
-			continue
+		if zipName(f) == name && !f.FileInfo().IsDir() {
+			return extractFile(f, dst)
 		}
-		rc, err := f.Open()
-		if err != nil {
-			return err
-		}
-		defer rc.Close()
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return err
-		}
-		out, err := os.Create(dst)
-		if err != nil {
-			return err
-		}
-		if _, err := io.Copy(out, rc); err != nil {
-			out.Close()
-			os.Remove(dst)
-			return err
-		}
-		if err := out.Close(); err != nil {
-			return err
-		}
-		return os.Chtimes(dst, f.Modified, f.Modified)
 	}
 	return fmt.Errorf("%s is not in the archive", name)
 }
@@ -290,50 +310,141 @@ func (a *App) zipCopyOut(z *zipState, name string) (string, error) {
 	return dst, nil
 }
 
-// extractToDir writes the selected entries (directories with everything
-// below them) into dst, reporting progress and stopping on Esc.
-func (a *App) extractToDir(t *Tab, targets []Entry, dst string) {
-	z := t.Zip
-	// Which items the selection covers.
-	var wanted []zipItem
-	for _, e := range targets {
-		inner := z.inner(e.Name)
-		for _, it := range z.items {
-			if it.name == inner || strings.HasPrefix(it.name, inner+"/") {
-				wanted = append(wanted, it)
-			}
-		}
+// zipInfo lets an archive entry stand where a file's os.FileInfo is wanted,
+// so the "Destination exists" box can compare the two.
+type zipInfo struct{ it zipItem }
+
+func (z zipInfo) Name() string       { return path.Base(z.it.name) }
+func (z zipInfo) Size() int64        { return z.it.size }
+func (z zipInfo) ModTime() time.Time { return z.it.mod }
+func (z zipInfo) IsDir() bool        { return z.it.isDir }
+func (z zipInfo) Sys() any           { return nil }
+func (z zipInfo) Mode() os.FileMode {
+	if z.it.isDir {
+		return os.ModeDir | 0o755
 	}
+	return 0o644
+}
+
+// zipJob is one entry to extract and where it goes.
+type zipJob struct {
+	it  zipItem
+	rel string // its path below the directory being extracted from
+	out string
+}
+
+// zipPlan lists what extracting the targets into dst writes: the entries
+// themselves and, for directories, everything below them.
+func zipPlan(z *zipState, targets []Entry, dst string) []zipJob {
 	base := z.dir
 	if base != "" {
 		base += "/"
 	}
-	done, failed := 0, 0
-	var lastErr error
-	for _, it := range wanted {
-		rel := strings.TrimPrefix(it.name, base)
-		out := filepath.Join(dst, filepath.FromSlash(rel))
-		// An archive may name entries that climb out of the destination.
-		if !underAnyRoot(out, []string{dst}) {
-			failed++
-			lastErr = fmt.Errorf("%s points outside the destination", rel)
+	var plan []zipJob
+	for _, e := range targets {
+		inner := z.inner(e.Name)
+		for _, it := range z.items {
+			if it.name == inner || strings.HasPrefix(it.name, inner+"/") {
+				rel := strings.TrimPrefix(it.name, base)
+				plan = append(plan, zipJob{it: it, rel: rel, out: filepath.Join(dst, filepath.FromSlash(rel))})
+			}
+		}
+	}
+	return plan
+}
+
+// extractTo extracts the targets into dst under the copy dialog's policy
+// for files that are already there. "Ask" shows the same comparison a copy
+// does; extraction used to overwrite whatever was in the way without a word.
+func (a *App) extractTo(t *Tab, targets []Entry, dst, policy string) {
+	plan := zipPlan(t.Zip, targets, dst)
+	var conflicts []conflict
+	for _, j := range plan {
+		if j.it.isDir {
 			continue
 		}
-		if it.isDir {
-			if err := os.MkdirAll(out, 0o755); err != nil {
-				failed++
-				lastErr = err
+		if di, err := os.Lstat(j.out); err == nil {
+			conflicts = append(conflicts, conflict{name: filepath.Base(j.out), path: j.out, dst: di, src: zipInfo{j.it}})
+		}
+	}
+	run := func(policy string) {
+		if err := os.MkdirAll(dst, 0o755); err != nil {
+			a.setErr(err)
+			return
+		}
+		a.extractPlan(t, plan, dst, policy)
+	}
+	switch policy {
+	case "Overwrite", "Skip", "Only newer":
+		run(policy)
+	default: // Ask
+		if len(conflicts) == 0 {
+			run("Skip")
+			return
+		}
+		a.confirm("Destination exists", a.conflictLines(conflicts),
+			[]string{"Overwrite", "Skip existing", "Cancel"}, func(r int) {
+				switch r {
+				case 0:
+					run("Overwrite")
+				case 1:
+					run("Skip")
+				}
+			})
+	}
+}
+
+// extractPlan writes the planned entries, reporting progress and stopping
+// on Esc. The archive is opened once for all of them.
+func (a *App) extractPlan(t *Tab, plan []zipJob, dst, policy string) {
+	r, err := zip.OpenReader(t.Zip.archive)
+	if err != nil {
+		a.setErr(err)
+		return
+	}
+	defer r.Close()
+	files := make(map[string]*zip.File, len(r.File))
+	for _, f := range r.File {
+		if !f.FileInfo().IsDir() {
+			files[zipName(f)] = f
+		}
+	}
+	done, kept, failed := 0, 0, 0
+	var lastErr error
+	fail := func(err error) {
+		failed++
+		lastErr = err
+	}
+	for _, j := range plan {
+		// An archive may name entries that climb out of the destination.
+		if !underAnyRoot(j.out, []string{dst}) {
+			fail(fmt.Errorf("%s points outside the destination", j.rel))
+			continue
+		}
+		if j.it.isDir {
+			if err := os.MkdirAll(j.out, 0o755); err != nil {
+				fail(err)
 			}
 			continue
 		}
-		if !a.progress("Extracting", rel, -1, -1) {
+		if di, err := os.Lstat(j.out); err == nil {
+			if policy == "Skip" || policy == "Only newer" && !j.it.mod.After(di.ModTime()) {
+				kept++
+				continue
+			}
+		}
+		if !a.progress("Extracting", j.rel, -1, -1) {
 			a.setStatus(fmt.Sprintf("Extraction stopped: %d files written", done))
 			a.reloadAll()
 			return
 		}
-		if err := extractOne(z.archive, it.name, out); err != nil {
-			failed++
-			lastErr = err
+		f := files[j.it.name]
+		if f == nil {
+			fail(fmt.Errorf("%s is not in the archive", j.it.name))
+			continue
+		}
+		if err := extractFile(f, j.out); err != nil {
+			fail(err)
 			continue
 		}
 		done++
@@ -344,5 +455,9 @@ func (a *App) extractToDir(t *Tab, targets []Entry, dst string) {
 		a.setErr(fmt.Errorf("extracted %d files, %d failed: %v", done, failed, lastErr))
 		return
 	}
-	a.setStatus(fmt.Sprintf("Extracted %d files to %s", done, fitRight(dst, 50)))
+	msg := fmt.Sprintf("Extracted %d files to %s", done, fitRight(dst, 50))
+	if kept > 0 {
+		msg += fmt.Sprintf(", %d already there left alone", kept)
+	}
+	a.setStatus(msg)
 }
