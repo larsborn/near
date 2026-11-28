@@ -223,11 +223,15 @@ FAR Manager. One static binary; runs on Linux, macOS and Windows.
   is confirmed before it is overwritten, and an existing directory means
   "copy into it". Like `Shift+F6` it works on the entry under the cursor
   whatever is selected, and it leaves the selection alone.
-- **Rename** (`Shift+F6`) never overwrites. A name that is already taken is
-  refused in a box showing both entries with their sizes and times, the same
-  comparison the copy flow shows — when two names differ by one letter, a
-  message in the status line is too easy to miss. Changing only the case of
-  a name is allowed.
+- **Rename** (`Shift+F6`) asks before it overwrites. A name that is already
+  taken opens a box showing both entries with their sizes and times, the
+  same comparison the copy flow shows — when two names differ by one letter,
+  a message in the status line is too easy to miss. `OK` is the default, so
+  `Enter` and `Esc` change nothing; `[ Overwrite ]` goes ahead, moving the
+  entry in the way to the Recycle Bin first unless `delete_to_trash` is off,
+  in which case the box says it will be deleted for good. A *directory* in
+  the way is never offered for overwriting. Changing only the case of a name
+  is allowed.
 - **Background transfers.** The dialog's `[ Background ]` button (hotkey
   `B`) queues the copy or move without a progress box, and `B` in a running
   progress box sends that transfer to the background too. All transfers go

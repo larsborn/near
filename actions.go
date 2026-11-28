@@ -280,14 +280,30 @@ func (a *App) renameCurrent() {
 			return
 		}
 		// Renaming onto something that is already there would destroy it,
-		// so it is refused — but with the same comparison the copy box
-		// shows, because a one-line status message is easy to miss when
-		// the two names differ by a single letter.
+		// so it has to be asked for — with the same comparison the copy
+		// box shows, because a one-line status message is easy to miss
+		// when the two names differ by a single letter. OK is the default
+		// button, so Enter does nothing.
 		if di, err := os.Lstat(filepath.Join(dir, name)); err == nil && !strings.EqualFold(name, old) {
 			si, _ := os.Lstat(filepath.Join(dir, old))
 			lines := a.conflictLines([]conflict{{name: name, path: filepath.Join(dir, name), dst: di, src: si}})
-			lines = append(lines, "", "That name is taken, so nothing was renamed.")
-			a.message("Cannot rename", lines...)
+			buttons := []string{"OK", "Overwrite"}
+			switch {
+			case di.IsDir():
+				// Overwriting would mean deleting a whole tree, which is
+				// not what anyone means by renaming a file.
+				buttons = []string{"OK"}
+				lines = append(lines, "", "A directory of that name is in the way; nothing was renamed.")
+			case a.cfg.DeleteToTrash:
+				lines = append(lines, "", "Overwrite moves the entry in the way to the "+trashName+" first.")
+			default:
+				lines = append(lines, "", "Overwrite deletes the entry in the way for good.")
+			}
+			a.confirm("Name already taken", lines, buttons, func(r int) {
+				if r == 1 {
+					a.renameOver(t, dir, old, name)
+				}
+			})
 			return
 		}
 		if err := renameMany(dir, []renamePair{{Old: old, New: name}}, a.cfg.NotesFile); err != nil {
@@ -296,6 +312,29 @@ func (a *App) renameCurrent() {
 		a.reloadAll()
 		t.SetCursorOn(name)
 	})
+}
+
+// renameOver renames old to name when something is already called that.
+// renameMany is built never to clobber, so the entry in the way is
+// removed first — to the Recycle Bin when deletes go there, which is what
+// makes overwriting by rename recoverable.
+func (a *App) renameOver(t *Tab, dir, old, name string) {
+	victim := absPath(filepath.Join(dir, name))
+	if a.cfg.DeleteToTrash {
+		if err := trashPaths([]string{victim}); err != nil {
+			a.setErr(fmt.Errorf("%s could not go to the %s: %v", name, trashName, err))
+			return
+		}
+	} else if err := os.Remove(victim); err != nil {
+		a.setErr(err)
+		return
+	}
+	deleteNote(dir, name, a.cfg.NotesFile)
+	if err := renameMany(dir, []renamePair{{Old: old, New: name}}, a.cfg.NotesFile); err != nil {
+		a.setErr(err)
+	}
+	a.reloadAll()
+	t.SetCursorOn(name)
 }
 
 func (a *App) makeDir() {
