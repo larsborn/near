@@ -374,12 +374,38 @@ func isDir(p string) bool {
 	return err == nil && st.IsDir()
 }
 
+// absPath makes a path absolute and clean. It does not expand anything:
+// the paths NEAR builds itself from a listing are taken as they are, so a
+// directory called "cost$USD" or "$RECYCLE.BIN" is just that. Text the user
+// typed goes through userPath instead.
 func absPath(p string) string {
-	p = expandPath(p)
 	if abs, err := filepath.Abs(p); err == nil {
 		return abs
 	}
-	return p
+	return filepath.Clean(p)
+}
+
+// userPath resolves a path the user typed, relative to base. "~" and
+// environment variables are expanded — unless what was typed exists as it
+// stands, in which case it is meant literally: the copy dialog is filled in
+// with the other panel's directory, and that may well contain a "$".
+func userPath(base, typed string) string {
+	typed = strings.TrimSpace(typed)
+	if typed == "" {
+		return absPath(base)
+	}
+	lit := typed
+	if !filepath.IsAbs(lit) {
+		lit = filepath.Join(base, lit)
+	}
+	if _, err := os.Lstat(lit); err == nil && !strings.HasPrefix(typed, "~") {
+		return absPath(lit)
+	}
+	p := expandPath(typed)
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(base, p)
+	}
+	return absPath(p)
 }
 
 func clampInt(v, lo, hi int) int {

@@ -74,6 +74,8 @@ type App struct {
 	cmdStdin         io.WriteCloser  // stdin of the running console command
 	cmdFed           bool            // it has been given input, so Enter keeps feeding it
 	indexStarted     bool            // the search index has been asked for, so it is coming up
+	deferred         []tcell.Event   // events set aside by escPending, handled after the current one
+	draining         bool            // handleEvent is working through deferred
 	lastClick        time.Time
 	lastClickAt      [2]int
 	lastButtons      tcell.ButtonMask
@@ -313,7 +315,46 @@ func (a *App) run() {
 	a.index.Close()
 }
 
+// handleEvent handles one event, and after it whatever a long operation
+// set aside while it was polling for Esc.
 func (a *App) handleEvent(ev tcell.Event) {
+	a.dispatch(ev)
+	if a.draining {
+		return // a deferred event is being handled; the loop below goes on
+	}
+	a.draining = true
+	for len(a.deferred) > 0 {
+		next := a.deferred[0]
+		a.deferred = a.deferred[1:]
+		a.dispatch(next)
+	}
+	a.draining = false
+}
+
+// escPending empties the event queue during a long synchronous operation
+// and reports whether Esc was pressed. Keys and mouse events are dropped:
+// what is typed blind during a delete should not act afterwards. Everything
+// else is kept for handleEvent, because a command or a transfer that
+// finishes meanwhile says so exactly once, and losing that left the console
+// "running" for ever.
+func (a *App) escPending() bool {
+	for a.screen.HasPendingEvent() {
+		switch ev := a.screen.PollEvent().(type) {
+		case *tcell.EventKey:
+			if ev.Key() == tcell.KeyEscape {
+				return true
+			}
+		case *tcell.EventMouse:
+		case nil:
+			return false
+		default:
+			a.deferred = append(a.deferred, ev)
+		}
+	}
+	return false
+}
+
+func (a *App) dispatch(ev tcell.Event) {
 	switch ev := ev.(type) {
 	case *tcell.EventKey:
 		a.handleKey(ev)
@@ -954,10 +995,8 @@ func (a *App) doAction(action string) {
 			if name = strings.TrimSpace(name); name == "" {
 				return
 			}
-			if !filepath.IsAbs(expandPath(name)) {
-				name = filepath.Join(a.tab().Path, name)
-			}
-			a.editFileThen(absPath(name), false, func() { a.reloadAll(); a.tab().SetCursorOn(filepath.Base(name)) })
+			name = userPath(a.tab().Path, name)
+			a.editFileThen(name, false, func() { a.reloadAll(); a.tab().SetCursorOn(filepath.Base(name)) })
 		})
 	case "edit_external":
 		if e := t.Current(); e != nil && !e.IsUp && !e.IsDir {
@@ -1030,7 +1069,7 @@ func (a *App) doAction(action string) {
 			if strings.TrimSpace(s) == "" {
 				return
 			}
-			if err := a.navigate(a.tab(), s, ""); err != nil {
+			if err := a.navigate(a.tab(), userPath(a.tab().Path, s), ""); err != nil {
 				a.setErr(err)
 			}
 		})

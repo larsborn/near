@@ -156,11 +156,22 @@ func expandPath(p string) string {
 		}
 		return m
 	})
-	p = os.ExpandEnv(p)
+	// $NAME and ${NAME}, but only for variables that are set: os.ExpandEnv
+	// would turn "cost$USD" into "cost", and a name that merely contains a
+	// dollar sign is far more common than a reference to an unset variable.
+	p = dollarEnv.ReplaceAllStringFunc(p, func(m string) string {
+		if v, ok := os.LookupEnv(strings.Trim(m[1:], "{}")); ok {
+			return v
+		}
+		return m
+	})
 	return filepath.Clean(p)
 }
 
-var percentEnv = regexp.MustCompile(`%[^%\s]+%`)
+var (
+	percentEnv = regexp.MustCompile(`%[^%\s]+%`)
+	dollarEnv  = regexp.MustCompile(`\$(\w+|\{\w+\})`)
+)
 
 func defaultConfigText() string { return defaultConfigTextFor(runtime.GOOS) }
 

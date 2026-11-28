@@ -102,11 +102,13 @@ func (a *App) selectedConsoleText() string {
 		}
 		text := []rune(plainRow(a.conRows[row]))
 		from, to := 0, len(text)
+		// The marking is in screen cells, the text starts where the console
+		// does, which is not column 0 when it fills a hidden panel's column.
 		if y == y1 {
-			from = clampInt(x1, 0, len(text))
+			from = clampInt(x1-a.conArea.x, 0, len(text))
 		}
 		if y == y2 {
-			to = clampInt(x2+1, 0, len(text))
+			to = clampInt(x2+1-a.conArea.x, 0, len(text))
 		}
 		if from > to {
 			from = to

@@ -605,7 +605,7 @@ func (e *Editor) HandleKey(a *App, ev *tcell.EventKey) {
 	case "Shift+F2":
 		a.input("Save as", "File name:", e.path, func(p string) {
 			if p = strings.TrimSpace(p); p != "" {
-				e.save(a, absPath(p))
+				e.save(a, userPath(filepath.Dir(e.path), p))
 			}
 		})
 	case "F7":

@@ -63,11 +63,9 @@ func (a *App) selectPattern(selectIt bool) {
 // (deleting, comparing) and returns false when the user pressed Esc
 // meanwhile. Copies and moves use the transfer queue instead.
 func (a *App) progress(title, item string, done, total int64) bool {
-	for a.screen.HasPendingEvent() {
-		if ev, ok := a.screen.PollEvent().(*tcell.EventKey); ok && ev.Key() == tcell.KeyEscape {
-			a.lastProgress = time.Time{}
-			return false
-		}
+	if a.escPending() {
+		a.lastProgress = time.Time{}
+		return false
 	}
 	if item == a.lastProgressItem && time.Since(a.lastProgress) < 80*time.Millisecond {
 		return true
@@ -116,14 +114,12 @@ func (a *App) copyOrMove(move bool) {
 			if dst == "" {
 				return
 			}
-			if !filepath.IsAbs(expandPath(dst)) {
-				dst = filepath.Join(a.other().diskDir(), dst)
-			}
-			if err := os.MkdirAll(absPath(dst), 0o755); err != nil {
+			dst = userPath(a.other().diskDir(), dst)
+			if err := os.MkdirAll(dst, 0o755); err != nil {
 				a.setErr(err)
 				return
 			}
-			a.extractToDir(t, targets, absPath(dst))
+			a.extractToDir(t, targets, dst)
 		})
 		return
 	}
@@ -132,11 +128,7 @@ func (a *App) copyOrMove(move bool) {
 		if dst == "" {
 			return
 		}
-		if !filepath.IsAbs(expandPath(dst)) {
-			dst = filepath.Join(t.Path, dst)
-		}
-		dst = absPath(dst)
-		a.doCopyOrMove(t, targets, dst, move, opts)
+		a.doCopyOrMove(t, targets, userPath(t.Path, dst), move, opts)
 	})
 }
 
@@ -241,11 +233,7 @@ func (a *App) copyAsCurrent() {
 		if name == "" {
 			return
 		}
-		dst := expandPath(name)
-		if !filepath.IsAbs(dst) {
-			dst = filepath.Join(dir, dst)
-		}
-		dst = absPath(dst)
+		dst := userPath(dir, name)
 		// Copying a file onto itself would truncate it. An existing
 		// directory is fine: the entry is then copied into it, as with F5.
 		if sameFile(src, dst) && !isDir(dst) {
@@ -347,10 +335,7 @@ func (a *App) makeDir() {
 		if name == "" {
 			return
 		}
-		full := name
-		if !filepath.IsAbs(expandPath(name)) {
-			full = filepath.Join(t.Path, name)
-		}
+		full := userPath(t.Path, name)
 		if err := os.MkdirAll(full, 0o755); err != nil {
 			a.setErr(err)
 			return

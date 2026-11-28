@@ -4,8 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"time"
-
-	"github.com/gdamore/tcell/v2"
 )
 
 // listDirFn is the directory lister; tests replace it with a slow one.
@@ -65,10 +63,8 @@ func (a *App) listDirFresh(path string) ([]Entry, map[string]string, error) {
 			return visible(r.entries, a.showHidden), r.notes, r.err
 		default:
 		}
-		for a.screen.HasPendingEvent() {
-			if ev, ok := a.screen.PollEvent().(*tcell.EventKey); ok && ev.Key() == tcell.KeyEscape {
-				return nil, nil, errDirCancelled
-			}
+		if a.escPending() {
+			return nil, nil, errDirCancelled
 		}
 		spin++
 		a.slowBoxShown = true

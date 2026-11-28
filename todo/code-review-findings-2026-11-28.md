@@ -1,6 +1,12 @@
 # Code review of 2026-11-28: bugs found, with suggested fixes
 
 ## What
+**Status 2026-11-28:** items 1, 2, 3, 7, 13, 14, 20 and 22 are fixed, each with a regression
+test in `reviewfixes_test.go` / `reviewfixes_windows_test.go`, and are no longer listed; see
+`decisions/typed-paths-expand-listed-paths-do-not.md`,
+`decisions/copies-are-written-beside-the-destination.md` and
+`decisions/move-overwrite-merges-directories.md`. The numbers below are the original ones.
+
 A read-through of the whole of NEAR (all non-test `.go` files, ~16,000 lines) looking for
 bugs. Nothing here has been fixed yet. Each finding says how it was established:
 **confirmed** means a throwaway test reproduced it on Windows on 2026-11-28 (the tests were
@@ -11,26 +17,6 @@ Delete an item when it is fixed; delete the file when it is empty. Fixes that in
 choice (marked *decision*) need a `decisions/` record.
 
 ## A. Losing or damaging the user's files
-
-1. **Paths containing `$` are rewritten** — confirmed. `expandPath` (`config.go`) runs
-   `os.ExpandEnv` and the `%VAR%` regexp, and `absPath` calls it on every path, including
-   ones NEAR built itself. `navigate` calls `absPath`, so a directory named `cost$USD` or
-   `$RECYCLE.BIN` cannot be entered ("cannot find …\cost"), and `doCopyOrMove` calls it on
-   the destination: with the other panel in `…\in$BOX`, F5 wrote a file called `in` into the
-   parent instead. *Fix:* expand only what the user typed (the input dialogs, `cd`, config
-   values); give `navigate`, `doCopyOrMove` and friends a plain `filepath.Abs` for paths that
-   come from a listing.
-
-2. **A cancelled or failed overwrite deletes the file being overwritten** — confirmed.
-   `copyFile` (`fsops.go`) opens the destination with `O_TRUNC` and removes it on error or
-   Esc, so the old, complete file is gone and nothing replaces it. *Fix:* write to
-   `<dst>.near-tmp-*` beside it and rename over the destination on success; remove only the
-   temporary file on failure.
-
-3. **Moving a directory onto an existing one with Overwrite deletes the destination tree** —
-   confirmed. `moveTree` does `os.RemoveAll(dst)` first, so files that exist only in the
-   destination are lost; a copy merges, a move does not. *Fix:* when both are directories,
-   merge entry by entry (recurse) instead of removing; *decision* on what FAR does here.
 
 4. **"Only newer" is decided once per directory** — confirmed. `transferQueue.run`
    (`transfers.go`) sets `flags.Overwrite = newerThan(j.src, j.dst)` per job; for a
@@ -49,12 +35,6 @@ choice (marked *decision*) need a `decisions/` record.
    *Fix:* at load, if `!utf8.Valid(data)`, either refuse to edit (say why, F3 still works) or
    decode as Latin-1/CP1252 and remember to encode the same way on save. *decision.*
 
-7. **A failed mass rename strands files under temporary names** — confirmed. `renameMany`
-   (`fsops.go`) renames everything to `name.near-tmp-i-n` first; if a later rename in that
-   phase fails it returns at once, leaving the earlier files with the temporary names, and a
-   failure in the second phase leaves them too. *Fix:* on any failure, rename what was moved
-   back to its original name before returning, and report what could not be restored.
-
 8. **Rename on a case-sensitive filesystem can strand the file** — read (needs Linux).
    `renameCurrent` (`actions.go`) skips the clash check when `strings.EqualFold(name, old)`,
    meaning "only the case changed". On Linux `file.txt` → `FILE.txt` while a different
@@ -67,11 +47,12 @@ choice (marked *decision*) need a `decisions/` record.
    `\n` only (`pasteText(s)`, the asynchronous path, does normalise). Saved with CRLF line
    ends this becomes `\r\r\n`. *Fix:* normalise in one place, e.g. inside `Editor.insert`.
 
-10. **Quitting during a transfer leaves a truncated destination** — read. `quit` cancels the
-    pending transfers and sets `a.quit` at once; the process exits before the worker reaches
-    `os.Remove(dst)`, so a partial file with the real name stays behind. *Fix:* wait for the
-    worker to acknowledge the cancel (a done channel with a short timeout) before leaving
-    `run`. Item 2's temp-file approach also makes the leftover recognisable.
+10. **Quitting during a transfer leaves a partial copy behind** — read. `quit` cancels the
+    pending transfers and sets `a.quit` at once; the process exits before the worker has
+    cleaned up. Since 2026-11-28 the leftover is a `.near-part-*` file beside the
+    destination rather than a truncated file under the real name, so it is recognisable and
+    the old destination is intact — but it is still litter. *Fix:* wait for the worker to
+    acknowledge the cancel (a done channel with a short timeout) before leaving `run`.
 
 11. **Copying a FIFO, socket or device hangs the transfer worker** — read (Linux).
     `copyNode`'s default branch calls `copyFile` on anything that is not a directory or
@@ -85,24 +66,6 @@ choice (marked *decision*) need a `decisions/` record.
     rename, as in item 2.
 
 ## B. Things that get stuck or go quietly wrong
-
-13. **`progress()` and the slow-directory box throw events away** — confirmed for
-    `progress`. Both loops (`actions.go` `progress`, `slowdir.go` `listDirFresh`) call
-    `PollEvent` and discard everything that is not Esc. An `EventCommandDone` or
-    `EventTransferDone` that arrives during a long delete, compare, find or slow directory
-    read is lost: the console command stays "running" for ever (`a.running` is never
-    cleared), a finished transfer never reloads the panels. Typed keys and resizes are
-    dropped too. *Fix:* keep what is not a key and hand it to `handleEvent` afterwards (or
-    re-post it), and only swallow keys.
-
-14. **The Windows watcher deadlocks on a burst** — confirmed. `winWatcher.readLoop`
-    (`watch_windows.go`) blocks in `w.events <- e` when the 4096-slot channel is full, and
-    `Close` waits for it with `wg.Wait()`. `Index.StopWatch` stops the only reader of that
-    channel *before* calling `Close`, so after a burst (the very situation that produces
-    `fsOverflow` and a rebuild) `StopWatch` never returns: the rebuild goroutine hangs, the
-    index is neither rebuilt nor watched until NEAR is restarted. *Fix:* give the watcher a
-    `done` channel and `select` on it in every send; or have `Close` drain `events` while it
-    waits.
 
 15. **Saving the cache skips journal records the index never saw** — confirmed.
     `refreshJournals` (`search.go`) moves every stored journal position to "now" whenever the
@@ -145,12 +108,6 @@ choice (marked *decision*) need a `decisions/` record.
     `addTreeLocked` walks the disk under the same lock, so renaming a very large directory
     freezes searches for the length of the walk — walk first, lock to merge.
 
-20. **`F7` with `~/name` creates a directory literally called `~`** — confirmed. `makeDir`
-    tests `filepath.IsAbs(expandPath(name))` but then uses the unexpanded `name`, so
-    `os.MkdirAll("~/made")` runs relative to the process's working directory. *Fix:*
-    `full := expandPath(name)` before the test. (Same shape worth checking wherever
-    `IsAbs(expandPath(x))` is followed by a use of `x`.)
-
 21. **Inside a zip, several actions use the archive file as if it were a directory** —
     confirmed for the first. `new_tab` opens a tab on `bundle.zip` and shows "cannot find the
     path"; read: `runCommandLine` and `run_command` pass `t.Path` as the working directory
@@ -158,13 +115,6 @@ choice (marked *decision*) need a `decisions/` record.
     `edit_external`/`edit_new` are not guarded by `inArchive`. *Fix:* use `t.diskDir()` for
     working directories, and for a new tab either carry the `zipState` over or open the
     archive's directory.
-
-22. **Mouse selection in the console column copies the wrong text** — confirmed, and
-    introduced on 2026-11-25 with the console-in-a-hidden-panel's-column change.
-    `selectedConsoleText` (`console_select.go`) indexes the row's text with screen columns;
-    the console used to start at column 0, now it can start at `conArea.x`. Selecting "ABC"
-    returned "". *Fix:* subtract `a.conArea.x` from `x1`/`x2`. (Pre-existing and separate:
-    it indexes runes by column, so wide characters shift the selection.)
 
 23. **Editor Replace All and Find next skip a match that directly follows the previous
     one** — confirmed. `Editor.find` starts one character *after* the cursor, but the cursor
@@ -220,9 +170,9 @@ choice (marked *decision*) need a `decisions/` record.
     shown even when nothing handles the file.
 
 ## Suggested order
-A1 (paths with `$`), A2, A3 and A7 first: they destroy or misplace files in ordinary use.
-Then B13 and B14, which leave NEAR stuck. B22 is a one-line fix for a regression. The rest
-by taste.
+What is left that damages files in ordinary use: 4 ("Only newer"), 5 (zip extraction), 6
+(non-UTF-8 in the editor) and 9 (CRLF paste). Then 15 and 16, which leave the search index
+or the search dialog wrong. The rest by taste.
 
 ## Acceptance
 Each item either fixed with a test that fails without the fix, or consciously declined with

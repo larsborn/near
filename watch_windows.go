@@ -19,6 +19,7 @@ func newWatcher() (fsWatcher, error) { return newWinWatcher(), nil }
 // change made right after Add is not lost.
 type winWatcher struct {
 	events chan fsEvent
+	done   chan struct{} // closed by Close, so a blocked send gives up
 	mu     sync.Mutex
 	roots  []*winRoot
 	closed bool
@@ -33,7 +34,7 @@ type winRoot struct {
 }
 
 func newWinWatcher() *winWatcher {
-	return &winWatcher{events: make(chan fsEvent, 4096)}
+	return &winWatcher{events: make(chan fsEvent, 4096), done: make(chan struct{})}
 }
 
 func (w *winWatcher) Recursive() bool        { return true }
@@ -89,6 +90,19 @@ func (w *winWatcher) Add(root string) error {
 	return nil
 }
 
+// send delivers an event unless the watcher is being closed. Whoever stops
+// the watcher has usually stopped reading Events() first, and during a
+// burst the channel is full: a plain send would then block for ever, and
+// Close, which waits for this goroutine, with it.
+func (w *winWatcher) send(e fsEvent) bool {
+	select {
+	case w.events <- e:
+		return true
+	case <-w.done:
+		return false
+	}
+}
+
 func (w *winWatcher) readLoop(r *winRoot) {
 	defer w.wg.Done()
 	for {
@@ -102,8 +116,7 @@ func (w *winWatcher) readLoop(r *winRoot) {
 		}
 		if err != nil {
 			if err == windows.ERROR_NOTIFY_ENUM_DIR {
-				w.events <- fsEvent{Op: fsOverflow}
-				if r.arm() != nil {
+				if !w.send(fsEvent{Op: fsOverflow}) || r.arm() != nil {
 					return
 				}
 				continue
@@ -112,7 +125,9 @@ func (w *winWatcher) readLoop(r *winRoot) {
 		}
 		if n == 0 {
 			// The buffer overflowed; the caller must rescan.
-			w.events <- fsEvent{Op: fsOverflow}
+			if !w.send(fsEvent{Op: fsOverflow}) {
+				return
+			}
 		}
 		// Copy the records out before re-arming so the buffer can be reused.
 		var evs []fsEvent
@@ -136,7 +151,9 @@ func (w *winWatcher) readLoop(r *winRoot) {
 			return
 		}
 		for _, e := range evs {
-			w.events <- e
+			if !w.send(e) {
+				return
+			}
 		}
 	}
 }
@@ -150,6 +167,7 @@ func (w *winWatcher) Close() error {
 	w.closed = true
 	roots := w.roots
 	w.mu.Unlock()
+	close(w.done)
 	for _, r := range roots {
 		_ = windows.CancelIoEx(r.h, &r.ov)
 		_ = windows.CloseHandle(r.h)

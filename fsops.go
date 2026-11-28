@@ -113,16 +113,32 @@ func copyNode(src, dst string, info os.FileInfo, flags copyFlags, progress progr
 	}
 }
 
-// copyFile copies one file in blocks, reporting progress after each. On
-// cancellation the partial destination is removed.
+// copyPartPrefix marks the file a copy is written to until it is complete.
+// The name does not include the destination's, which may already be as long
+// as a file name is allowed to be.
+const copyPartPrefix = ".near-part-"
+
+// copyFile copies one file in blocks, reporting progress after each.
+//
+// The data goes to a temporary file beside the destination, which takes
+// the destination's name only once everything is written. A copy that is
+// cancelled or fails therefore leaves whatever was there before untouched:
+// writing into the destination itself meant that giving up on an overwrite
+// destroyed the old file and delivered no new one.
 func copyFile(src, dst string, info os.FileInfo, keepTimes bool, progress progressFn) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, info.Mode().Perm()|0o600)
+	out, err := os.CreateTemp(filepath.Dir(dst), copyPartPrefix+"*")
 	if err != nil {
+		return err
+	}
+	part := out.Name()
+	fail := func(err error) error {
+		out.Close()
+		os.Remove(part)
 		return err
 	}
 	total := info.Size()
@@ -132,34 +148,36 @@ func copyFile(src, dst string, info os.FileInfo, keepTimes bool, progress progre
 		n, rerr := in.Read(buf)
 		if n > 0 {
 			if _, werr := out.Write(buf[:n]); werr != nil {
-				out.Close()
-				os.Remove(dst)
-				return werr
+				return fail(werr)
 			}
 			done += int64(n)
 			if copyPace != nil {
 				copyPace()
 			}
 			if progress != nil && !progress(src, done, total) {
-				out.Close()
-				os.Remove(dst)
-				return errCancelled
+				return fail(errCancelled)
 			}
 		}
 		if rerr == io.EOF {
 			break
 		}
 		if rerr != nil {
-			out.Close()
-			os.Remove(dst)
-			return rerr
+			return fail(rerr)
 		}
 	}
 	if err := out.Close(); err != nil {
+		os.Remove(part)
 		return err
 	}
+	// CreateTemp makes the file private; give it the mode a plain create
+	// would have, then the source's time, then the real name.
+	_ = os.Chmod(part, info.Mode().Perm()|0o600)
 	if keepTimes {
-		return os.Chtimes(dst, info.ModTime(), info.ModTime())
+		_ = os.Chtimes(part, info.ModTime(), info.ModTime())
+	}
+	if err := os.Rename(part, dst); err != nil {
+		os.Remove(part)
+		return err
 	}
 	return nil
 }
@@ -171,15 +189,26 @@ func moveTree(src, dst string, flags copyFlags, progress progressFn) error {
 	if !progress(src, -1, -1) {
 		return errCancelled
 	}
-	if _, err := os.Lstat(dst); err == nil {
+	if di, err := os.Lstat(dst); err == nil {
 		if !overwrite {
 			return fmt.Errorf("%s exists", filepath.Base(dst))
 		}
 		if sameFile(src, dst) {
 			return os.Rename(src, dst)
 		}
-		if err := os.RemoveAll(dst); err != nil {
-			return err
+		// Overwriting never means clearing the destination first. Two
+		// directories are merged, as a copy merges them and as FAR does:
+		// removing the one in the way took everything that existed only
+		// there with it. A file is replaced by the rename below, which
+		// is atomic, or by the copy, which writes beside it first.
+		si, serr := os.Lstat(src)
+		switch {
+		case serr != nil:
+			return serr
+		case si.IsDir() && di.IsDir():
+			return mergeMove(src, dst, flags, progress)
+		case si.IsDir() != di.IsDir():
+			return fmt.Errorf("%s: a file and a directory cannot replace each other", filepath.Base(dst))
 		}
 	}
 	if err := os.Rename(src, dst); err == nil {
@@ -190,6 +219,23 @@ func moveTree(src, dst string, flags copyFlags, progress progressFn) error {
 		return err
 	}
 	return os.RemoveAll(src)
+}
+
+// mergeMove moves the contents of directory src into the existing directory
+// dst, entry by entry, and removes src once it is empty. Entries that exist
+// on both sides are overwritten (files) or merged in turn (directories);
+// whatever exists only in dst stays.
+func mergeMove(src, dst string, flags copyFlags, progress progressFn) error {
+	des, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	for _, de := range des {
+		if err := moveTree(filepath.Join(src, de.Name()), filepath.Join(dst, de.Name()), flags, progress); err != nil {
+			return err
+		}
+	}
+	return os.Remove(src)
 }
 
 // newerThan reports whether src was modified after dst (true if dst is missing).
@@ -256,9 +302,29 @@ func renameMany(dir string, pairs []renamePair, notesFile string) error {
 		}
 		t := uniqueTempName(dir, p.Old, i)
 		if err := os.Rename(filepath.Join(dir, p.Old), filepath.Join(dir, t)); err != nil {
+			// Nothing has its new name yet: put back what was moved aside,
+			// so a rename that cannot happen changes nothing at all.
+			for j, moved := range tmp {
+				if moved != "" {
+					_ = os.Rename(filepath.Join(dir, moved), filepath.Join(dir, pairs[j].Old))
+				}
+			}
 			return err
 		}
 		tmp = append(tmp, t)
+	}
+	// giveBack returns an entry that could not take its new name to its old
+	// one, and says what happened to it. The old name can be taken by now
+	// (another entry of the same batch was renamed to it); only then does
+	// the temporary name stay, and the message names it.
+	giveBack := func(i int, why string) error {
+		old := filepath.Join(dir, pairs[i].Old)
+		if _, err := os.Lstat(old); os.IsNotExist(err) {
+			if os.Rename(filepath.Join(dir, tmp[i]), old) == nil {
+				return fmt.Errorf("%s was not renamed: %s", pairs[i].Old, why)
+			}
+		}
+		return fmt.Errorf("%s: %s; it is now called %s", pairs[i].Old, why, tmp[i])
 	}
 	var firstErr error
 	for i, p := range pairs {
@@ -267,13 +333,15 @@ func renameMany(dir string, pairs []renamePair, notesFile string) error {
 		}
 		dst := filepath.Join(dir, p.New)
 		if _, err := os.Lstat(dst); err == nil {
-			// Target appeared meanwhile; leave the temp name rather than clobber.
-			firstErr = fmt.Errorf("%s exists, left as %s", p.New, tmp[i])
+			// Target appeared meanwhile: never clobber it.
+			if e := giveBack(i, p.New+" exists"); firstErr == nil {
+				firstErr = e
+			}
 			continue
 		}
 		if err := os.Rename(filepath.Join(dir, tmp[i]), dst); err != nil {
-			if firstErr == nil {
-				firstErr = err
+			if e := giveBack(i, err.Error()); firstErr == nil {
+				firstErr = e
 			}
 			continue
 		}

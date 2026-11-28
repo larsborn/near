@@ -130,11 +130,7 @@ func (a *App) handleCd(line string) bool {
 	if target == "-" {
 		return false
 	}
-	target = expandPath(target)
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(t.Path, target)
-	}
-	if err := a.navigate(t, target, ""); err != nil {
+	if err := a.navigate(t, userPath(t.Path, target), ""); err != nil {
 		a.setErr(err)
 	}
 	return true

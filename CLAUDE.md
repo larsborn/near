@@ -161,8 +161,17 @@ the worker posts `EventTransfer`/`EventTransferDone`, and `TransferDialog` is ju
 of that state (Esc cancels via an atomic flag, B pops the dialog and the transfer continues in
 the background). The copy/move dialog (`copydialog.go`) returns `copyOptions` incl. `Background`.
 Files are copied in `copyChunk` blocks so cancellation is checked mid-file.
+`copyFile` writes to `.near-part-*` beside the destination and renames at the end, so a
+cancelled overwrite keeps the old file; `moveTree` merges directory onto directory and never
+clears a destination first; `renameMany` undoes a batch that fails
+(`decisions/copies-are-written-beside-the-destination.md`, `move-overwrite-merges-directories.md`).
+Paths from a listing go through `absPath` (no expansion), typed ones through `userPath`
+(`decisions/typed-paths-expand-listed-paths-do-not.md`).
 **Other long operations** (delete, content compare) still run synchronously in the event loop
 and call `a.progress(title, item, -1, -1)`, which redraws and returns false if Esc is queued.
+That poll (`escPending`, also used by the slow-directory box) drops keys but keeps every
+other event in `App.deferred`, which `handleEvent` works through afterwards — a command or
+transfer finishing meanwhile must not be lost.
 
 **Shell, console and editor** (`commands.go`, `console.go`): commands typed at the command
 line go through `runCommandLine` → `runInConsole`: started with stdout/stderr on a pipe, no

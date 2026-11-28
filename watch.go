@@ -32,6 +32,7 @@ type fsWatcher interface {
 type fsnotifyWatcher struct {
 	w      *fsnotify.Watcher
 	events chan fsEvent
+	done   chan struct{} // closed by Close, so a blocked send gives up
 }
 
 func newFsnotifyWatcher() (fsWatcher, error) {
@@ -39,7 +40,7 @@ func newFsnotifyWatcher() (fsWatcher, error) {
 	if err != nil {
 		return nil, err
 	}
-	fw := &fsnotifyWatcher{w: w, events: make(chan fsEvent, 4096)}
+	fw := &fsnotifyWatcher{w: w, events: make(chan fsEvent, 4096), done: make(chan struct{})}
 	go fw.loop()
 	return fw, nil
 }
@@ -54,16 +55,20 @@ func (fw *fsnotifyWatcher) loop() {
 			}
 			switch {
 			case ev.Has(fsnotify.Create):
-				fw.events <- fsEvent{fsCreate, ev.Name}
+				if !fw.send(fsEvent{fsCreate, ev.Name}) {
+					return
+				}
 			case ev.Has(fsnotify.Remove) || ev.Has(fsnotify.Rename):
-				fw.events <- fsEvent{fsRemove, ev.Name}
+				if !fw.send(fsEvent{fsRemove, ev.Name}) {
+					return
+				}
 			}
 		case err, ok := <-fw.w.Errors:
 			if !ok {
 				return
 			}
-			if err == fsnotify.ErrEventOverflow {
-				fw.events <- fsEvent{Op: fsOverflow}
+			if err == fsnotify.ErrEventOverflow && !fw.send(fsEvent{Op: fsOverflow}) {
+				return
 			}
 		}
 	}
@@ -72,4 +77,23 @@ func (fw *fsnotifyWatcher) loop() {
 func (fw *fsnotifyWatcher) Add(dir string) error   { return fw.w.Add(dir) }
 func (fw *fsnotifyWatcher) Recursive() bool        { return false }
 func (fw *fsnotifyWatcher) Events() <-chan fsEvent { return fw.events }
-func (fw *fsnotifyWatcher) Close() error           { return fw.w.Close() }
+
+// send delivers an event unless the watcher has been closed: by then nobody
+// may be reading Events() any more, and the loop would never end.
+func (fw *fsnotifyWatcher) send(e fsEvent) bool {
+	select {
+	case fw.events <- e:
+		return true
+	case <-fw.done:
+		return false
+	}
+}
+
+func (fw *fsnotifyWatcher) Close() error {
+	select {
+	case <-fw.done:
+	default:
+		close(fw.done)
+	}
+	return fw.w.Close()
+}
