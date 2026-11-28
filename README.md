@@ -158,7 +158,10 @@ FAR Manager. One static binary; runs on Linux, macOS and Windows.
   Menus are edited in place like FAR's user menu: `Ins` inserts a command or
   a submenu, `Del` deletes, `F4` opens the "Edit user menu" dialog (hot key,
   label, command lines), `Alt+F4` edits the menu file, `Ctrl+Up`/`Ctrl+Down`
-  move items. Edited menus live in `menus.toml` next to the config. Commands
+  move items. Edited menus live in `menus.toml` next to the config. The
+  Commands box selects like every other text box: Shift with the movement
+  keys, `Ctrl+A` for all of it, `Ctrl+C`/`Ctrl+X`/`Ctrl+V`, word movement
+  with `Ctrl+Left`/`Ctrl+Right`, `Ctrl+Y` to drop a line. Commands
   may span several lines and use FAR's symbols: `!.!` name, `!` name without
   extension, `!~` extension, `!\` directory, `!&` selected names, `!@!` a
   file listing the selection, `!?Title?Default!` asks before running, `!!`
@@ -220,6 +223,11 @@ FAR Manager. One static binary; runs on Linux, macOS and Windows.
   is confirmed before it is overwritten, and an existing directory means
   "copy into it". Like `Shift+F6` it works on the entry under the cursor
   whatever is selected, and it leaves the selection alone.
+- **Rename** (`Shift+F6`) never overwrites. A name that is already taken is
+  refused in a box showing both entries with their sizes and times, the same
+  comparison the copy flow shows — when two names differ by one letter, a
+  message in the status line is too easy to miss. Changing only the case of
+  a name is allowed.
 - **Background transfers.** The dialog's `[ Background ]` button (hotkey
   `B`) queues the copy or move without a progress box, and `B` in a running
   progress box sends that transfer to the background too. All transfers go

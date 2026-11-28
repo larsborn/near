@@ -279,8 +279,15 @@ func (a *App) renameCurrent() {
 			a.setErr(fmt.Errorf("name must not contain path separators"))
 			return
 		}
-		if _, err := os.Lstat(filepath.Join(dir, name)); err == nil && !strings.EqualFold(name, old) {
-			a.setErr(fmt.Errorf("%s already exists", name))
+		// Renaming onto something that is already there would destroy it,
+		// so it is refused — but with the same comparison the copy box
+		// shows, because a one-line status message is easy to miss when
+		// the two names differ by a single letter.
+		if di, err := os.Lstat(filepath.Join(dir, name)); err == nil && !strings.EqualFold(name, old) {
+			si, _ := os.Lstat(filepath.Join(dir, old))
+			lines := a.conflictLines([]conflict{{name: name, path: filepath.Join(dir, name), dst: di, src: si}})
+			lines = append(lines, "", "That name is taken, so nothing was renamed.")
+			a.message("Cannot rename", lines...)
 			return
 		}
 		if err := renameMany(dir, []renamePair{{Old: old, New: name}}, a.cfg.NotesFile); err != nil {
