@@ -21,8 +21,10 @@ FAR Manager. One static binary; runs on Linux, macOS and Windows.
 
 ## Features
 
-- **Two panels with tabs.** `Ctrl+Shift+T` new, `Ctrl+W` close, `Ctrl+PgUp`/`Ctrl+PgDn` or
-  `Alt+Left`/`Alt+Right` switch, `Alt+1`..`Alt+9` jump. Panels look like FAR's:
+- **Two panels with tabs.** `Ctrl+Shift+T` new, `Ctrl+W` close,
+  `Ctrl+PgUp`/`Ctrl+PgDn`, `Alt+Left`/`Alt+Right` or
+  `Ctrl+Shift+Tab`/`Ctrl+Tab` switch, `Alt+1`..`Alt+9` jump (plain `Tab`
+  stays the panel switch). Panels look like FAR's:
   `Name │ Size │ Date │ Time` with centred titles, the sort mode as a letter at
   the left of the header, `Up` and `Folder` in the size column, a centred
   `Bytes: …, files: …, folders: …` footer. Everywhere a tab can be opened —
@@ -109,7 +111,11 @@ FAR Manager. One static binary; runs on Linux, macOS and Windows.
   volume's NTFS change journal, without administrator rights, and only falls
   back to a full rebuild when a journal cannot be used (recreated, wrapped
   after a long absence, disabled, non-NTFS). Words match the name, a term with
-  `/` matches the path, `*` and `?` are wildcards. `Enter` jumps to the file,
+  `/` matches the path, `*` and `?` are wildcards. Results are a table like
+  Everything's — `Name │ Path │ Size │ Date │ Time`, sorted by name, so the
+  names line up in one column instead of starting wherever the directory
+  above them happened to end. A narrow window drops everything but the name
+  and the path. `Enter` jumps to the file,
   `Ctrl+Shift+T` opens it in a new tab, `Ctrl+Alt+Insert` copies the selected
   result's path and with `Shift` only the directory it is in, `Ctrl+R`
   rebuilds the index. `Up`/`Down`/`PgUp`/`PgDn` move through the results and

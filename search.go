@@ -683,7 +683,7 @@ func (ix *Index) Search(query string, max int) (out []string, total int, capped 
 			return true
 		})
 	}
-	sort.Strings(out)
+	sortByName(out)
 	return out, total, capped
 }
 

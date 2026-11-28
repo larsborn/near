@@ -349,6 +349,19 @@ func (f *flatIndex) search(ms []matcher, dirs map[string]nameBlob, max int) (out
 			}
 		}
 	}
-	sort.Strings(out)
+	sortByName(out)
 	return
+}
+
+// sortByName orders results by file name and only then by path. The
+// search dialog shows the name in its own column, and a column that is
+// not in order is no easier to read than the paths were.
+func sortByName(out []string) {
+	sort.Slice(out, func(i, j int) bool {
+		ni, nj := strings.ToLower(filepath.Base(out[i])), strings.ToLower(filepath.Base(out[j]))
+		if ni != nj {
+			return ni < nj
+		}
+		return out[i] < out[j]
+	})
 }

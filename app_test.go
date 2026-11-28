@@ -82,8 +82,10 @@ func eventFor(name string) *tcell.EventKey {
 	case "Esc":
 		return tcell.NewEventKey(tcell.KeyEscape, 0, mod)
 	case "Tab":
+		// Backtab is Shift+Tab already, so keyName adds the Shift back;
+		// any other modifier has to survive (Ctrl+Shift+Tab).
 		if mod&tcell.ModShift != 0 {
-			return tcell.NewEventKey(tcell.KeyBacktab, 0, 0)
+			return tcell.NewEventKey(tcell.KeyBacktab, 0, mod&^tcell.ModShift)
 		}
 		return tcell.NewEventKey(tcell.KeyTab, 0, mod)
 	case "Backspace":

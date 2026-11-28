@@ -140,3 +140,42 @@ func TestSearchDialogListJumpsWithCtrl(t *testing.T) {
 		t.Errorf("the query became %q", d.edit.String())
 	}
 }
+
+// Ctrl+Tab and Ctrl+Shift+Tab cycle the tabs, like Alt+Right and
+// Alt+Left. Backtab already means Shift+Tab, so the test helper has to
+// keep the Ctrl on it for the key to arrive as Ctrl+Shift+Tab.
+func TestCtrlTabCyclesTabs(t *testing.T) {
+	if got := keyName(eventFor("Ctrl+Tab")); got != "Ctrl+Tab" {
+		t.Fatalf("eventFor built %q", got)
+	}
+	if got := keyName(eventFor("Ctrl+Shift+Tab")); got != "Ctrl+Shift+Tab" {
+		t.Fatalf("eventFor built %q", got)
+	}
+
+	a, _ := testApp(t)
+	key(a, "Ctrl+Shift+T")
+	key(a, "Ctrl+Shift+T")
+	if n := len(a.panel().Tabs); n != 3 {
+		t.Fatalf("expected 3 tabs, got %d", n)
+	}
+	a.panel().Active = 0
+	key(a, "Ctrl+Tab")
+	if a.panel().Active != 1 {
+		t.Errorf("Ctrl+Tab went to tab %d, want 1", a.panel().Active)
+	}
+	key(a, "Ctrl+Shift+Tab")
+	if a.panel().Active != 0 {
+		t.Errorf("Ctrl+Shift+Tab went to tab %d, want 0", a.panel().Active)
+	}
+	// It wraps, as Alt+Right does.
+	key(a, "Ctrl+Shift+Tab")
+	if a.panel().Active != 2 {
+		t.Errorf("Ctrl+Shift+Tab from the first tab went to %d, want 2", a.panel().Active)
+	}
+	// Plain Tab still switches panels.
+	before := a.active
+	key(a, "Tab")
+	if a.active == before {
+		t.Error("plain Tab should still switch panels")
+	}
+}

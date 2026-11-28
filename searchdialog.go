@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -27,6 +28,29 @@ type SearchDialog struct {
 	note    string // what the last action did, shown in the footer
 	box     rect   // where the dialog was drawn, for the mouse
 	listTop int    // screen row of the first result
+
+	// Size and time of the rows drawn, filled in as they are needed and
+	// kept until the results change: the index holds names only, so this
+	// is the one place that has to touch the disk, and it must not do it
+	// again on every redraw.
+	info map[string]os.FileInfo
+}
+
+// stat returns what is known about a result, or nil. A failure is cached
+// too, so a vanished file is not stat'ed again on every keystroke.
+func (d *SearchDialog) stat(path string) os.FileInfo {
+	if fi, ok := d.info[path]; ok {
+		return fi
+	}
+	if d.info == nil {
+		d.info = map[string]os.FileInfo{}
+	}
+	fi, err := os.Lstat(path)
+	if err != nil {
+		fi = nil
+	}
+	d.info[path] = fi
+	return fi
 }
 
 // EventSearchResult delivers results computed in the background.
@@ -80,6 +104,7 @@ func (d *SearchDialog) apply(a *App, ev *EventSearchResult) {
 		d.results, d.total, d.capped = ev.results, ev.total, ev.capped
 		d.last, d.indexN = ev.query, ev.indexN
 		d.cursor, d.top = 0, 0
+		d.info = nil // other files now
 	}
 	if d.pending || ev.gen != d.gen || d.edit.String() != d.last {
 		d.pending = false
@@ -241,9 +266,9 @@ func (d *SearchDialog) Draw(a *App) {
 	}
 	rows := d.rows(a)
 	w := clampInt(a.w-4, 40, a.w)
-	h := rows + 5
+	h := rows + 6 // the extra row is the column header
 	x, y := a.center(w, h)
-	d.box, d.listTop = rect{x, y, w, h}, y+3
+	d.box, d.listTop = rect{x, y, w, h}, y+4
 	a.drawBox(x, y, w, h, th.Dialog, "Search file names")
 	a.print(x+2, y+1, 8, th.Dialog, "Find:")
 	d.edit.Draw(a, x+8, y+1, w-10, th.InputFocus, true)
@@ -257,11 +282,13 @@ func (d *SearchDialog) Draw(a *App) {
 		d.top = d.cursor - rows + 1
 	}
 	iw := w - 4
+	cols := searchColumns(iw)
+	a.print(x+2, y+3, iw, th.Dialog, cols.header())
 	if len(d.results) == 0 {
 		// Say what is going on instead of leaving the list blank.
 		for i, line := range d.stateLines(a) {
 			if i < rows {
-				a.print(x+2, y+3+i, iw, th.ListDim, fitLeft(line, iw))
+				a.print(x+2, y+4+i, iw, th.ListDim, fitLeft(line, iw))
 			}
 		}
 	}
@@ -270,23 +297,38 @@ func (d *SearchDialog) Draw(a *App) {
 		if idx >= len(d.results) {
 			break
 		}
-		ry := y + 3 + i
+		ry := y + 4 + i
 		p := d.results[idx]
 		dir, name := filepath.Split(p)
+		// The name is what was searched for, so it comes first and in the
+		// plain colour; the directory follows, dimmed, as in the panel.
 		st, dst := th.Dialog, th.ListDim
 		if idx == d.cursor {
 			st, dst = th.ListCursor, th.ListCursor
 			a.fill(x+1, ry, w-2, 1, st)
 		}
-		nw := runewidth.StringWidth(name)
-		dw := iw - nw - 2
-		if dw < 10 {
-			dw = maxInt(0, iw-nw)
-		}
-		dir = fitRight(dir, dw)
 		cx := x + 2
-		cx += a.print(cx, ry, dw, dst, dir)
-		a.print(cx, ry, iw-(cx-x-2), st.Bold(idx == d.cursor), name)
+		cx += a.print(cx, ry, cols.name, st.Bold(idx == d.cursor), padRight(name, cols.name))
+		cx += a.print(cx, ry, 1, dst, "│")
+		cx += a.print(cx, ry, cols.path, dst, padRight(fitRight(strings.TrimSuffix(dir, string(filepath.Separator)), cols.path), cols.path))
+		if cols.size == 0 {
+			continue
+		}
+		size, date, clock := "", "", ""
+		if fi := d.stat(p); fi != nil {
+			size = humanSize(fi.Size())
+			if fi.IsDir() {
+				size = "Folder"
+			}
+			date = fi.ModTime().Format(a.cfg.DateFormat)
+			clock = fi.ModTime().Format(a.cfg.TimeFormat)
+		}
+		cx += a.print(cx, ry, 1, dst, "│")
+		cx += a.print(cx, ry, cols.size, st, padLeft(size, cols.size))
+		cx += a.print(cx, ry, 1, dst, "│")
+		cx += a.print(cx, ry, cols.date, dst, padLeft(date, cols.date))
+		cx += a.print(cx, ry, 1, dst, "│")
+		a.print(cx, ry, cols.clock, dst, padLeft(clock, cols.clock))
 	}
 	a.hline(x+1, y+h-2, w-2, th.Dialog, '─')
 	a.screen.SetContent(x, y+h-2, '╟', nil, th.Dialog)
@@ -360,6 +402,43 @@ func (d *SearchDialog) stateLines(a *App) []string {
 		return []string{fmt.Sprintf("No matches for %q.", d.last)}
 	}
 	return nil
+}
+
+// searchCols is the width of each column of the result list.
+type searchCols struct{ name, path, size, date, clock int }
+
+// searchColumns splits the width between the columns. Name and path get
+// what is left after the fixed ones, which are dropped altogether when
+// the dialog is too narrow to be worth it — a name and where it is are
+// the point, the rest is detail.
+func searchColumns(iw int) searchCols {
+	c := searchCols{size: 7, date: 10, clock: 5}
+	fixed := 1 + c.size + 1 + c.date + 1 + c.clock
+	if iw < fixed+40 {
+		c.size, c.date, c.clock, fixed = 0, 0, 0, 0
+	}
+	avail := maxInt(2, iw-fixed-1) // 1 for the name/path separator
+	c.name = avail * 55 / 100
+	c.path = avail - c.name
+	return c
+}
+
+// header is the column title row, laid out like the panel's.
+func (c searchCols) header() string {
+	h := padRight("Name", c.name) + "│" + padRight("Path", c.path)
+	if c.size == 0 {
+		return h
+	}
+	return h + "│" + padLeft("Size", c.size) + "│" + center("Date", c.date) + "│" + center("Time", c.clock)
+}
+
+// center pads s to w with the text in the middle.
+func center(s string, w int) string {
+	s = fitLeft(s, w)
+	if pad := (w - runewidth.StringWidth(s)) / 2; pad > 0 {
+		s = strings.Repeat(" ", pad) + s
+	}
+	return padRight(s, w)
 }
 
 // rootsLabel lists the index roots for messages.
