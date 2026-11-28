@@ -30,6 +30,7 @@ const vkApps = 0x5D
 func startMenuKeyWatcher(s tcell.Screen) {
 	hosts := hostProcessIDs()
 	go func() {
+		defer guard()
 		down := false
 		for {
 			time.Sleep(40 * time.Millisecond)

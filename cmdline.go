@@ -63,6 +63,7 @@ func (a *App) insertIntoCmd(s string) {
 func (a *App) addHistory(line string) {
 	a.history = pushHistory(a.history, line, historyMax)
 	a.histPos = len(a.history)
+	a.saveSession() // a command is what one least wants to lose to a crash
 }
 
 func (a *App) historyStep(delta int) {

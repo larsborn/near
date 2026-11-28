@@ -2,12 +2,19 @@
 
 package main
 
-import "syscall"
+import (
+	"syscall"
+	"unicode/utf16"
+	"unicode/utf8"
+
+	"golang.org/x/sys/windows"
+)
 
 var (
 	procGetConsoleWindow = kernel32.NewProc("GetConsoleWindow")
 	procAllocConsole     = kernel32.NewProc("AllocConsole")
 	procSetConsoleMode   = kernel32.NewProc("SetConsoleMode")
+	procGetOEMCP         = kernel32.NewProc("GetOEMCP")
 )
 
 // Console input mode flags as tcell's Windows backend sets them.
@@ -42,4 +49,59 @@ func ensureConsole() {
 		return
 	}
 	_, _, _ = procAllocConsole.Call()
+}
+
+// decodeConsoleOutput turns what a console program wrote into UTF-8.
+// Programs that write UTF-8 themselves (git, most modern tools) pass
+// through. The rest — cmd's own commands first of all: dir, type, echo —
+// write in the console's output code page, 437 or 850 on Western systems,
+// where an umlaut is one byte that is no valid UTF-8 at all.
+func decodeConsoleOutput(b []byte) []byte {
+	if utf8Text(b) {
+		return b
+	}
+	cp, err := windows.GetConsoleOutputCP()
+	if err != nil || cp == 0 {
+		// No console to ask: the system's OEM code page is what a console
+		// would start with.
+		r, _, _ := procGetOEMCP.Call()
+		cp = uint32(r)
+	}
+	if cp == 0 || cp == cpUTF8 {
+		return b
+	}
+	return decodeCodePage(b, cp)
+}
+
+const cpUTF8 = 65001
+
+// utf8Text reports whether b is UTF-8, allowing for a last character whose
+// remaining bytes arrive with the next read.
+func utf8Text(b []byte) bool {
+	if utf8.Valid(b) {
+		return true
+	}
+	for cut := 1; cut < utf8.UTFMax && cut <= len(b); cut++ {
+		tail := b[len(b)-cut:]
+		if utf8.RuneStart(tail[0]) {
+			return !utf8.FullRune(tail) && utf8.Valid(b[:len(b)-cut])
+		}
+	}
+	return false
+}
+
+// decodeCodePage converts bytes in a Windows code page to UTF-8.
+func decodeCodePage(b []byte, cp uint32) []byte {
+	if len(b) == 0 {
+		return b
+	}
+	n, err := windows.MultiByteToWideChar(cp, 0, &b[0], int32(len(b)), nil, 0)
+	if err != nil || n <= 0 {
+		return b
+	}
+	w := make([]uint16, n)
+	if _, err := windows.MultiByteToWideChar(cp, 0, &b[0], int32(len(b)), &w[0], n); err != nil {
+		return b
+	}
+	return []byte(string(utf16.Decode(w)))
 }

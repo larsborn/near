@@ -104,6 +104,7 @@ func (w *winWatcher) send(e fsEvent) bool {
 }
 
 func (w *winWatcher) readLoop(r *winRoot) {
+	defer guard()
 	defer w.wg.Done()
 	for {
 		var n uint32

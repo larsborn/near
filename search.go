@@ -321,6 +321,7 @@ func (ix *Index) scheduleFlat() {
 	ix.flatCompact = true
 	ix.mu.Unlock()
 	go func() {
+		defer guard()
 		time.Sleep(flatCompactAfter)
 		ix.mu.Lock()
 		ix.flatCompact = false
@@ -339,6 +340,7 @@ func (ix *Index) RebuildAsync() {
 		return
 	}
 	go func() {
+		defer guard()
 		ix.StopWatch()
 		ix.Build()
 		ix.post(&EventIndexDone{})
@@ -451,7 +453,10 @@ func (ix *Index) LoadCache() error {
 	ix.journals = c.Journals
 	ix.journalsLive = false // as of the last run; the catch-up brings them up to date
 	ix.mu.Unlock()
-	go ix.rebuildFlat()
+	go func() {
+		defer guard()
+		ix.rebuildFlat()
+	}()
 	return nil
 }
 
@@ -853,6 +858,7 @@ func (ix *Index) StopWatch() {
 }
 
 func (ix *Index) watchLoop(w fsWatcher, stop, done chan struct{}) {
+	defer guard()
 	defer close(done)
 	var batch []fsEvent
 	var flush <-chan time.Time

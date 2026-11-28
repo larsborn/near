@@ -343,30 +343,47 @@ func (e *LineEdit) Draw(a *App, x, y, w int, st tcell.Style, focused bool) {
 	if w < 1 {
 		return
 	}
-	if e.Cur < e.off {
-		e.off = e.Cur
-	}
-	if e.Cur >= e.off+w {
-		e.off = e.Cur - w + 1
+	// Characters are placed by the cells they take, not one per cell: CJK
+	// and other wide text takes two each, and counting one made it overlap
+	// and put the cursor in the wrong place.
+	cells := func(r rune) int {
+		if cw := runewidth.RuneWidth(r); cw > 1 {
+			return cw
+		}
+		return 1
 	}
 	if e.off > len(e.Text) {
 		e.off = len(e.Text)
 	}
-	end := e.off + w
-	if end > len(e.Text) {
-		end = len(e.Text)
+	if e.Cur < e.off {
+		e.off = e.Cur
+	}
+	// Scroll right until the cursor's cell is inside the field.
+	cur := 0
+	for i := e.off; i < e.Cur; i++ {
+		cur += cells(e.Text[i])
+	}
+	for cur >= w && e.off < e.Cur {
+		cur -= cells(e.Text[e.off])
+		e.off++
 	}
 	a.fill(x, y, w, 1, st)
 	from, to, hasSel := e.Selection()
-	for i := e.off; i < end; i++ {
+	cx := 0
+	for i := e.off; i < len(e.Text); i++ {
+		cw := cells(e.Text[i])
+		if cx+cw > w {
+			break
+		}
 		cs := st
 		if hasSel && i >= from && i < to {
 			cs = st.Reverse(true)
 		}
-		a.print(x+i-e.off, y, 1, cs, string(e.Text[i]))
+		a.print(x+cx, y, cw, cs, string(e.Text[i]))
+		cx += cw
 	}
 	if focused {
-		a.screen.ShowCursor(x+e.Cur-e.off, y)
+		a.screen.ShowCursor(x+cur, y)
 	}
 }
 

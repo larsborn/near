@@ -41,6 +41,7 @@ func (a *App) listDirFresh(path string) ([]Entry, map[string]string, error) {
 	notesFile := a.cfg.NotesFile
 	cache := a.dirs
 	go func() {
+		defer guard()
 		// Read everything, hidden entries included, so that the cache does
 		// not have to be thrown away when hidden files are switched on.
 		entries, err := listDirFn(path, true, notesFile)

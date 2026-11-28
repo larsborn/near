@@ -110,37 +110,92 @@ func (a *App) runApply(template string, targets []Entry) {
 // askPrompts resolves FAR's !?Title?Default! prompts one after another,
 // asking the user for each, then calls then with the completed template.
 func (a *App) askPrompts(template, title string, then func(string)) {
-	if i := strings.Index(template, "!?"); i >= 0 {
-		rest := template[i+2:]
-		if end := strings.Index(rest, "!"); end >= 0 {
-			spec := rest[:end]
-			prompt, def := spec, ""
-			if q := strings.Index(spec, "?"); q >= 0 {
-				prompt, def = spec[:q], spec[q+1:]
-			}
-			a.input(title, prompt+":", def, func(v string) {
-				a.askPrompts(strings.Replace(template, "!?"+spec+"!", v, 1), title, then)
-			})
-			return
+	a.askPromptsFrom(template, 0, title, then)
+}
+
+// askPromptsFrom looks for the next prompt at or after from. What the user
+// answers is text, not template: its "!" are doubled so that the symbol
+// expansion that follows gives them back unchanged instead of reading
+// "Done!" as "Done" plus a file name, and the search goes on behind the
+// answer so that an answer cannot itself be taken for a prompt.
+func (a *App) askPromptsFrom(template string, from int, title string, then func(string)) {
+	for i := from; i+1 < len(template); i++ {
+		if template[i] != '!' {
+			continue
 		}
+		if template[i+1] == '!' {
+			i++ // "!!" is a literal "!", not the start of anything
+			continue
+		}
+		if template[i+1] != '?' {
+			continue
+		}
+		rest := template[i+2:]
+		end := strings.Index(rest, "!")
+		if end < 0 {
+			break
+		}
+		spec := rest[:end]
+		prompt, def := spec, ""
+		if q := strings.Index(spec, "?"); q >= 0 {
+			prompt, def = spec[:q], spec[q+1:]
+		}
+		at := i
+		a.input(title, prompt+":", def, func(v string) {
+			v = strings.ReplaceAll(v, "!", "!!")
+			next := template[:at] + v + template[at+len("!?"+spec+"!"):]
+			a.askPromptsFrom(next, at+len(v), title, then)
+		})
+		return
 	}
 	then(template)
+}
+
+// newListFile writes the full paths of the targets to a temporary file
+// for FAR's "!@!" and remembers it, so that it is removed again once no
+// command can still be reading it.
+func (a *App) newListFile(dir string, targets []Entry) (string, error) {
+	a.dropListFiles()
+	f, err := os.CreateTemp("", "near-list-*.txt")
+	if err != nil {
+		return "", err
+	}
+	for _, e := range targets {
+		fmt.Fprintln(f, filepath.Join(dir, e.Name))
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	a.listFiles = append(a.listFiles, f.Name())
+	return f.Name(), nil
+}
+
+// dropListFiles removes earlier list files, unless a command that may be
+// using one is still running or waiting; quitting removes them regardless.
+func (a *App) dropListFiles() {
+	if a.running != nil || len(a.cmdQueue) > 0 {
+		return
+	}
+	a.removeListFiles()
+}
+
+func (a *App) removeListFiles() {
+	for _, f := range a.listFiles {
+		_ = os.Remove(f)
+	}
+	a.listFiles = nil
 }
 
 func (a *App) applyExpanded(template string, targets []Entry) {
 	t := a.tab()
 	var listFile string
 	if strings.Contains(template, "!@!") {
-		f, err := os.CreateTemp("", "near-list-*.txt")
-		if err != nil {
+		var err error
+		if listFile, err = a.newListFile(t.Path, targets); err != nil {
 			a.setErr(err)
 			return
 		}
-		for _, e := range targets {
-			fmt.Fprintln(f, filepath.Join(t.Path, e.Name))
-		}
-		f.Close()
-		listFile = f.Name()
 	}
 	var all []string
 	for _, e := range targets {

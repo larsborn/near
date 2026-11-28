@@ -19,6 +19,7 @@ func watchInterrupts(s tcell.Screen) {
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, os.Interrupt)
 	go func() {
+		defer guard()
 		for range ch {
 			ev := &EventInterrupt{}
 			ev.SetEventNow()

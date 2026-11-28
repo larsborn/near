@@ -533,16 +533,11 @@ func (a *App) runMenuItem(it MenuItem) {
 		targets := t.Targets()
 		listFile := ""
 		if strings.Contains(cmd, "!@!") {
-			f, err := os.CreateTemp("", "near-list-*.txt")
-			if err != nil {
+			var err error
+			if listFile, err = a.newListFile(t.Path, targets); err != nil {
 				a.setErr(err)
 				return
 			}
-			for _, e := range targets {
-				fmt.Fprintln(f, filepath.Join(t.Path, e.Name))
-			}
-			f.Close()
-			listFile = f.Name()
 		}
 		line := a.menuCommandLine(it, targets, listFile)
 		run := func() {

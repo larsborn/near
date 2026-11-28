@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -72,5 +73,52 @@ func TestJournalPositionsStandWithoutAWatcher(t *testing.T) {
 	}
 	if !ix.journalsLive {
 		t.Error("with a watcher running through the catch-up the positions are live")
+	}
+}
+
+// A command is over when the command is, not when the last process that
+// inherited its output pipe ends: "start" leaves one running.
+func TestCommandEndsWithTheShellNotItsChildren(t *testing.T) {
+	a, _ := testApp(t)
+	a.draw()
+	start := time.Now()
+	// Not in the test's own directory: the child outlives the test and
+	// would keep that directory from being removed.
+	a.runInConsole("start /b ping -n 6 127.0.0.1", os.TempDir())
+	waitCommand(t, a)
+	if el := time.Since(start); el > 3*time.Second {
+		t.Errorf("the command only counted as finished after %s", el.Round(100*time.Millisecond))
+	}
+}
+
+// cmd's own commands write in the console's code page, not UTF-8.
+func TestConsoleOutputInACodePage(t *testing.T) {
+	// "grüße-ä" as code page 437 writes it.
+	oem := []byte{0x67, 0x72, 0x81, 0xe1, 0x65, 0x2d, 0x84}
+	if got := string(decodeCodePage(oem, 437)); got != "grüße-ä" {
+		t.Errorf("decoded as %q", got)
+	}
+	if utf8Text(oem) {
+		t.Error("code page 437 text was taken for UTF-8")
+	}
+	// UTF-8 passes, also when a read ends inside a character.
+	u := []byte("grüße")
+	if !utf8Text(u) || !utf8Text(u[:3]) {
+		t.Error("UTF-8 text was not recognised")
+	}
+	if got := decodeConsoleOutput(u); string(got) != "grüße" {
+		t.Errorf("UTF-8 output was changed to %q", got)
+	}
+
+	// End to end: dir lists a name with umlauts readably.
+	a, data := testApp(t)
+	a.draw()
+	if err := os.WriteFile(filepath.Join(data, "grüße-ä.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a.runInConsole("dir /b", data)
+	waitCommand(t, a)
+	if text := a.console.Text(); !strings.Contains(text, "grüße-ä.txt") {
+		t.Errorf("dir's output reads:\n%s", text)
 	}
 }

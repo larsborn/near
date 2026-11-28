@@ -46,6 +46,7 @@ func newFsnotifyWatcher() (fsWatcher, error) {
 }
 
 func (fw *fsnotifyWatcher) loop() {
+	defer guard()
 	defer close(fw.events)
 	for {
 		select {

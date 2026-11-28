@@ -56,6 +56,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "NEAR:", err)
 		os.Exit(1)
 	}
+	crashScreen = screen
 	app := newApp(cfg, screen)
 	screen.SetStyle(app.theme.Panel)
 	if cfg.Mouse {
@@ -65,6 +66,12 @@ func main() {
 	watchInterrupts(screen)
 	defer func() {
 		if r := recover(); r != nil {
+			// The history of this session is worth keeping even so; it
+			// must not turn one crash into two.
+			func() {
+				defer func() { _ = recover() }()
+				app.saveSession()
+			}()
 			screen.Fini()
 			panic(r)
 		}
@@ -82,4 +89,5 @@ func main() {
 	app.run()
 	screen.Fini()
 	cleanZipTemp() // the copies taken out of archives to be looked at
+	app.removeListFiles()
 }

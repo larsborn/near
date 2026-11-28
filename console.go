@@ -352,9 +352,15 @@ func wrapLine(l conLine, w int) []conLine {
 			}
 			part := runewidth.Truncate(text, room, "")
 			if part == "" { // a wide rune that does not fit
-				rows = append(rows, cur)
-				cur, used = nil, 0
-				continue
+				if used > 0 {
+					rows = append(rows, cur)
+					cur, used = nil, 0
+					continue
+				}
+				// Not even an empty row has room for it (a one-cell-wide
+				// area): take it anyway, or this would never end.
+				_, size := utf8.DecodeRuneInString(text)
+				part = text[:size]
 			}
 			cur = append(cur, conSeg{part, s.st})
 			used += runewidth.StringWidth(part)
@@ -465,13 +471,22 @@ func (a *App) runInConsole(cmdline, cwd string) {
 	a.hideAll = true
 	screen := a.screen
 	con := a.console
+	// The output is read until the pipe closes, which is when the last
+	// process holding it ends — and that need not be the command: anything
+	// it left running in the background ("start prog", "prog &") inherited
+	// the pipe. So the command's end is taken from the command itself, and
+	// the reader carries on for as long as there is something to read.
+	drained := make(chan struct{})
 	go func() {
+		defer guard()
+		defer close(drained)
+		defer pr.Close()
 		buf := make([]byte, 32*1024)
 		last := time.Time{}
 		for {
 			n, err := pr.Read(buf)
 			if n > 0 {
-				con.Feed(buf[:n])
+				con.Feed(decodeConsoleOutput(buf[:n]))
 				if time.Since(last) > 30*time.Millisecond {
 					ev := &EventConsole{}
 					ev.SetEventNow()
@@ -480,16 +495,28 @@ func (a *App) runInConsole(cmdline, cwd string) {
 				}
 			}
 			if err != nil {
-				break
+				return
 			}
 		}
-		pr.Close()
+	}()
+	go func() {
+		defer guard()
 		werr := cmd.Wait()
+		// Normally the pipe closes with the command; give its last output
+		// that moment to arrive before the prompt comes back.
+		select {
+		case <-drained:
+		case <-time.After(consoleDrainGrace):
+		}
 		ev := &EventCommandDone{err: werr}
 		ev.SetEventNow()
 		_ = screen.PostEvent(ev)
 	}()
 }
+
+// consoleDrainGrace is how long a finished command's output is waited for
+// when something else still holds its pipe open.
+const consoleDrainGrace = 300 * time.Millisecond
 
 // consoleEnv asks tools for colour even though stdout is a pipe, and tells
 // them the console size.

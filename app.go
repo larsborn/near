@@ -76,6 +76,8 @@ type App struct {
 	indexStarted     bool            // the search index has been asked for, so it is coming up
 	deferred         []tcell.Event   // events set aside by escPending, handled after the current one
 	draining         bool            // handleEvent is working through deferred
+	sessionSaved     time.Time       // when the session was last written
+	listFiles        []string        // "!@!" list files handed to commands, removed when they are done with
 	lastClick        time.Time
 	lastClickAt      [2]int
 	lastButtons      tcell.ButtonMask
@@ -241,6 +243,7 @@ func (a *App) saveSession() {
 		st.Panels = append(st.Panels, ps)
 	}
 	_ = saveState(a.cfg.dir, st)
+	a.sessionSaved = time.Now()
 }
 
 // startIndex settles what happens to the search index at start-up. The
@@ -273,6 +276,7 @@ func (a *App) ensureIndex() {
 	ix, watch := a.index, a.cfg.SearchWatch
 	ix.loading.Store(true)
 	go func() {
+		defer guard()
 		err := ix.LoadCache()
 		ix.loading.Store(false)
 		if err != nil {
@@ -307,13 +311,22 @@ func (a *App) run() {
 		a.draw()
 		ev := a.screen.PollEvent()
 		if ev == nil {
+			a.saveSession() // the terminal went away: keep what there is
 			return
 		}
 		a.handleEvent(ev)
+		// Not only on a clean quit: a closed window or a crash would take
+		// the history and the tabs of the whole session with it.
+		if time.Since(a.sessionSaved) > sessionSaveEvery {
+			a.saveSession()
+		}
 	}
 	a.saveSession()
 	a.index.Close()
 }
+
+// sessionSaveEvery is how often the session is written while NEAR runs.
+const sessionSaveEvery = time.Minute
 
 // handleEvent handles one event, and after it whatever a long operation
 // set aside while it was polling for Esc.
@@ -854,6 +867,11 @@ func (a *App) doAction(action string) {
 					for _, t := range a.transfers.pending() {
 						a.transfers.remove(t)
 					}
+					// Leaving at once would end the process while the worker
+					// is still writing: wait until it has noticed and cleaned
+					// up after itself. A block on a slow share can take a
+					// moment, hence the limit.
+					a.transfers.waitIdle(5 * time.Second)
 					a.quit = true
 				}
 			})

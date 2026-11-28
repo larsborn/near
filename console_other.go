@@ -8,3 +8,6 @@ func ensureConsole() {}
 
 // restoreConsoleInput is Windows-only; tcell owns the tty settings here.
 func restoreConsoleInput() {}
+
+// decodeConsoleOutput is Windows-only: elsewhere programs write UTF-8.
+func decodeConsoleOutput(b []byte) []byte { return b }

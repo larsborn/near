@@ -90,6 +90,7 @@ func (d *SearchDialog) update(a *App) {
 	n := a.index.Count()
 	ix := a.index
 	go func() {
+		defer guard()
 		out, total, capped := ix.Search(q, max)
 		ev := &EventSearchResult{gen: gen, query: q, results: out, total: total, capped: capped, indexN: n}
 		ev.SetEventNow()

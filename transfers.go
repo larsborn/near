@@ -180,7 +180,21 @@ func (q *transferQueue) post(ev tcell.Event) {
 	_ = q.screen.PostEvent(ev)
 }
 
+// waitIdle waits until no transfer is running or queued, at most for d,
+// and reports whether that was reached.
+func (q *transferQueue) waitIdle(d time.Duration) bool {
+	deadline := time.Now().Add(d)
+	for q.active() {
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return true
+}
+
 func (q *transferQueue) worker() {
+	defer guard()
 	for range q.wake {
 		for {
 			q.mu.Lock()

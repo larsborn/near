@@ -179,7 +179,11 @@ transfer finishing meanwhile must not be lost.
 line go through `runCommandLine` → `runInConsole`: started with stdout/stderr on a pipe, no
 stdin, output fed to `Console` (SGR-aware line buffer) by a goroutine that posts
 `EventConsole`/`EventCommandDone`; `hideAll` is switched on so `draw` shows the console instead
-of the panels, and it stays on. While a command runs, Enter queues what was typed
+of the panels, and it stays on. The command's end comes from `cmd.Wait()` in its own goroutine,
+not from the pipe closing — a background child (`start prog`) keeps the pipe open, and the
+reader simply goes on feeding the console. On Windows the reader passes output through
+`decodeConsoleOutput`: what is not UTF-8 is taken to be in the console's code page (cmd's own
+commands write 437/850) — `decisions/console-command-ends-with-the-shell.md`. While a command runs, Enter queues what was typed
 (`queueTyped` → `cmdQueue`, the same queue Apply command uses) unless `App.feeding()` says
 the command is being talked to — it left an unfinished line (`Console.Pending`) or has been
 fed before (`cmdFed`) — in which case Enter answers it; Ctrl+Enter does the other one and
@@ -255,6 +259,11 @@ name searches are ~0.3 s there, which is why the search dialog only searches whe
 queued (`SearchDialog.dirty` + `HasPendingEvent`).
 
 ## Gotchas
+
+- Every goroutine that does real work starts with `defer guard()` (`crash.go`): a panic outside the event loop
+  cannot be recovered by `main`, and without it the terminal stays in raw mode on the
+  alternate screen. New goroutines need the same line. The session is saved after every
+  command and once a minute, not only on quit (`decisions/crashes-give-the-terminal-back.md`).
 
 - Do not patch Go source through a bash heredoc/`sed`/`printf` when the text contains `\n` or
   `\"`: the escapes become real newlines (this broke `draw.go` once). Use the Edit/Write tools, or
