@@ -28,20 +28,6 @@ choice (marked *decision*) need a `decisions/` record.
 
 ## B. Crashes, hangs, stuck states
 
-17. **Comparing two files that have little in common takes gigabytes** — confirmed.
-    `myersDiff` (`compare.go:290`) keeps a full copy of `v` (2·(n+m)+2 ints) per round.
-    Measured: 1000 × 1000 unrelated lines 62 MB, 3000 × 3000 563 MB; it grows with the
-    square, so the 20,000 lines `diffMaxLines` allows come to about 25 GB. It runs in the
-    event loop without an Esc check. *Fix:* keep only `v[-d..d]` per round, cap D and say
-    "the files differ too much", and poll `a.progress`.
-
-18. **Stopping the watcher while it is being started panics** — read. `StartWatch`
-    publishes `ix.watcher` at `search.go:777` but sets `watchStop`/`watchDone` only at 809,
-    after every watch is added. A `StopWatch` in between (quit, Ctrl+R, an overflow) finds
-    a watcher and a nil channel and calls `close(nil)`. The window is a few calls on
-    Windows and can be seconds with fsnotify (one watch per directory), exactly after the
-    search dialog was first opened. *Fix:* create the channels before publishing.
-
 21. **Find file with text opens anything** — reported (Linux/macOS). `matchContent`
     (`findfile.go:555-586`) opens every non-directory: a named pipe blocks for ever, a
     device is read endlessly, and Esc is only polled between files. Same gap as item 11 of
@@ -67,23 +53,6 @@ choice (marked *decision*) need a `decisions/` record.
     editor open. `.near-part-*` files left by a killed NEAR are never cleaned up.
 
 ## D. Wrong results
-
-28. **A file saved repeatedly appears several times in the search results** —
-    confirmed. A create is applied as remove + add; when the name is the last in its
-    directory it gets the same ordinal back and the flat view gets a second entry that
-    still verifies (`search.go` `apply`/`addNameLocked`, `flatindex.go` `appendEntries`).
-    Observed: 3 further create events for one file → 4 identical results, total 4. Gone
-    after the next compaction. *Fix:* do not append when name and ordinal are unchanged.
-
-29. **`[abc]*.go` finds only names containing "abc"** — confirmed. `scanLiteral`
-    (`flatindex.go:218`) takes the inside of a character class as literal text. Observed:
-    `a.go`, `b.go`, `abc.go` exist, the query returns `abc.go` only. *Fix:* skip from `[`
-    to its `]`.
-
-33. **Compare folders** — read. A file and a directory of the same name are not marked
-    (`compare.go:71`); names are matched exactly on Windows, so `Readme.txt` and
-    `readme.txt` are both "missing"; with "by content", files of equal size and different
-    time are marked newer without being compared. *decision* for the last one.
 
 34. **The index and its configuration** — reported, none read back. The cache does not
     record `search_roots`/`search_exclude`, so changing them has no effect until Ctrl+R

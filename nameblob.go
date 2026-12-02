@@ -29,6 +29,9 @@ func (b nameBlob) span(i int) (int, int) {
 		if w <= 0 {
 			break
 		}
+		if n > uint64(len(b)) { // a damaged length must not wrap around
+			break
+		}
 		end := p + w + int(n)
 		if end > len(b) {
 			break
@@ -47,6 +50,9 @@ func (b nameBlob) count() int {
 	for p < len(b) {
 		n, w := binary.Uvarint(b[p:])
 		if w <= 0 {
+			break
+		}
+		if n > uint64(len(b)) {
 			break
 		}
 		end := p + w + int(n)

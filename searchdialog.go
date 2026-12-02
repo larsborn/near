@@ -102,9 +102,25 @@ func (d *SearchDialog) update(a *App) {
 func (d *SearchDialog) apply(a *App, ev *EventSearchResult) {
 	d.busy = false
 	if ev.gen == d.gen {
+		// The same query answered again, because the index changed under
+		// it: the cursor stays on the file it was on. Put back on the
+		// first row, Enter opened another file than the one just chosen.
+		keep := ""
+		if ev.query == d.last && d.cursor < len(d.results) {
+			keep = d.results[d.cursor]
+		}
+		top := d.top
 		d.results, d.total, d.capped = ev.results, ev.total, ev.capped
 		d.last, d.indexN = ev.query, ev.indexN
 		d.cursor, d.top = 0, 0
+		if keep != "" {
+			for i, r := range d.results {
+				if r == keep {
+					d.cursor, d.top = i, top
+					break
+				}
+			}
+		}
 		d.info = nil // other files now
 	}
 	if d.pending || ev.gen != d.gen || d.edit.String() != d.last {

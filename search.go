@@ -8,10 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/gdamore/tcell/v2"
@@ -29,22 +31,27 @@ type Index struct {
 	err     error
 
 	building atomic.Bool
-	loading  atomic.Bool // the cache is being read into memory
-	progress atomic.Int64
-	catching atomic.Bool           // a change-journal catch-up is running
-	journals map[string]journalPos // where the index stands per volume ("C:")
-	catchUp  string                // note about the last catch-up, for the search dialog
-	walking  atomic.Value          // directory the build is in (string)
-	lastPost time.Time             // last progress event, build goroutine only
+	// rebuilding is set for the whole of a RebuildAsync, from before the
+	// watcher is stopped until the cache is saved.
+	rebuilding atomic.Bool
+	saveMu     sync.Mutex  // one saveCache at a time
+	loading    atomic.Bool // the cache is being read into memory
+	progress   atomic.Int64
+	catching   atomic.Bool           // a change-journal catch-up is running
+	journals   map[string]journalPos // where the index stands per volume ("C:")
+	catchUp    string                // note about the last catch-up, for the search dialog
+	walking    atomic.Value          // directory the build is in (string)
+	lastPost   time.Time             // last progress event, build goroutine only
 
-	roots     []string
-	exclude   excludeSet
-	cacheFile string
-	screen    tcell.Screen
-	watch     bool
-	maxWatch  int
-	dirty     bool
-	lastSave  time.Time
+	roots       []string
+	exclude     excludeSet
+	excludeList []string // search_exclude as configured, recorded in the cache
+	cacheFile   string
+	screen      tcell.Screen
+	watch       bool
+	maxWatch    int
+	dirty       bool
+	lastSave    time.Time
 
 	// journalsLive says that a working watcher has applied every change
 	// since the positions in journals were taken. Only then may saving the
@@ -86,6 +93,7 @@ func (ix *Index) Configure(cfg *Config, screen tcell.Screen) {
 	defer ix.mu.Unlock()
 	ix.roots = expandRoots(cfg.SearchRoots)
 	ix.exclude = newExcludeSet(cfg.SearchExclude)
+	ix.excludeList = append([]string{}, cfg.SearchExclude...)
 	ix.cacheFile = filepath.Join(cfg.dir, "index.gob")
 	ix.screen = screen
 	ix.watch = cfg.SearchWatch
@@ -195,9 +203,19 @@ func (e excludeSet) skipDir(path string) bool {
 	return false
 }
 
-// skipPath reports whether any directory component of path is excluded.
-func (e excludeSet) skipPath(path string) bool {
+// skipPath reports whether a directory between root and path is excluded.
+// The root itself and what lies above it are not asked: the walk that
+// builds the index does not ask them either, and a root that happens to
+// sit under an excluded name (a disk mounted under /run, a folder called
+// "backup") was built and then never updated again.
+func (e excludeSet) skipPath(path, root string) bool {
+	if root != "" && strings.EqualFold(path, root) {
+		return false
+	}
 	for d := filepath.Dir(path); ; d = filepath.Dir(d) {
+		if root != "" && strings.EqualFold(d, root) {
+			return false
+		}
 		if e.skipDir(d) {
 			return true
 		}
@@ -205,6 +223,33 @@ func (e excludeSet) skipPath(path string) bool {
 			return false
 		}
 	}
+}
+
+// rootOf returns the root that p lies in, spelled as configured, and p
+// itself with that spelling for its first part. The change journal names
+// directories in the case they have on disk; the index is keyed by the
+// roots as they were typed, and where case does not count (a root typed in
+// lower case for a directory that has capitals) nothing was found under
+// the journal's spelling.
+func rootOf(p string, roots []string) (root, spelled string) {
+	for _, r := range roots {
+		r = filepath.Clean(r)
+		if strings.EqualFold(p, r) {
+			return r, r
+		}
+		if rs := withSep(r); len(p) > len(rs) && strings.EqualFold(p[:len(rs)], rs) {
+			return r, rs + p[len(rs):]
+		}
+	}
+	return "", p
+}
+
+// excluded reports whether p is left out of the index by search_exclude.
+func (ix *Index) excluded(p string) bool {
+	ix.mu.RLock()
+	root, _ := rootOf(p, ix.roots)
+	ix.mu.RUnlock()
+	return ix.exclude.skipPath(p, root)
 }
 
 // ---------------------------------------------------------------- build
@@ -336,11 +381,15 @@ func (ix *Index) scheduleFlat() {
 // RebuildAsync rebuilds in the background, saves the cache, restarts the
 // watcher and posts EventIndexDone.
 func (ix *Index) RebuildAsync() {
-	if ix.Building() {
+	// One at a time, decided here and not by Build: a second caller that
+	// got past a check made before the first had started building went on
+	// to restart the watcher and save the cache in the middle of the walk.
+	if ix.Building() || !ix.rebuilding.CompareAndSwap(false, true) {
 		return
 	}
 	go func() {
 		defer guard()
+		defer ix.rebuilding.Store(false)
 		ix.StopWatch()
 		ix.Build()
 		ix.post(&EventIndexDone{})
@@ -396,18 +445,41 @@ type indexCache struct {
 	Dirs     map[string]nameBlob
 	Count    int
 	Journals map[string]journalPos // change-journal positions the map is current to
+	// What the index was built from. A cache made for other roots or
+	// other exclusions is not this configuration's index.
+	Roots   []string
+	Exclude []string
 }
 
-var errOldCache = errors.New("index cache has an old format")
+var (
+	errOldCache   = errors.New("index cache has an old format")
+	errOtherCache = errors.New("index cache was built for other search_roots or search_exclude")
+)
 
 func (ix *Index) saveCache() error {
+	ix.saveMu.Lock() // two saves at once would write one temporary file
+	defer ix.saveMu.Unlock()
 	ix.refreshJournals()
-	ix.mu.RLock()
+	// "Saved" is noted before the writing starts: a change that arrives
+	// while it runs marks the index dirty again and is in the next save.
+	ix.mu.Lock()
 	if !ix.dirty || ix.cacheFile == "" {
-		ix.mu.RUnlock()
+		ix.mu.Unlock()
 		return nil
 	}
-	c := indexCache{BuiltAt: ix.builtAt, Dirs: ix.dirs, Count: ix.count, Journals: ix.journals}
+	ix.dirty = false
+	ix.mu.Unlock()
+	saved := false
+	defer func() {
+		if !saved {
+			ix.mu.Lock()
+			ix.dirty = true
+			ix.mu.Unlock()
+		}
+	}()
+	ix.mu.RLock()
+	c := indexCache{BuiltAt: ix.builtAt, Dirs: ix.dirs, Count: ix.count, Journals: ix.journals,
+		Roots: ix.roots, Exclude: ix.excludeList}
 	path := ix.cacheFile
 	tmp := path + ".tmp"
 	f, err := os.Create(tmp)
@@ -427,8 +499,9 @@ func (ix *Index) saveCache() error {
 	if err := os.Rename(tmp, path); err != nil {
 		return err
 	}
+	saved = true
 	ix.mu.Lock()
-	ix.dirty, ix.lastSave = false, time.Now()
+	ix.lastSave = time.Now()
 	ix.mu.Unlock()
 	return nil
 }
@@ -451,6 +524,10 @@ func (ix *Index) LoadCache() error {
 		return errOldCache
 	}
 	ix.mu.Lock()
+	if !slices.Equal(c.Roots, ix.roots) || !slices.Equal(c.Exclude, ix.excludeList) {
+		ix.mu.Unlock()
+		return errOtherCache
+	}
 	ix.dirs, ix.count, ix.builtAt, ix.dirty = c.Dirs, c.Count, c.BuiltAt, false
 	ix.journals = c.Journals
 	ix.journalsLive = false // as of the last run; the catch-up brings them up to date
@@ -560,10 +637,11 @@ func (ix *Index) syncDirs(dirs []string) int {
 	ix.mu.RUnlock()
 	changed := 0
 	for _, dir := range dirs {
-		dir = filepath.Clean(dir)
-		if !underAnyRoot(dir, roots) || ix.exclude.skipPath(dir) {
+		root, spelled := rootOf(filepath.Clean(dir), roots)
+		if root == "" || ix.exclude.skipPath(spelled, root) {
 			continue
 		}
+		dir = spelled
 		des, err := os.ReadDir(dir)
 		if err != nil {
 			continue
@@ -571,6 +649,7 @@ func (ix *Index) syncDirs(dirs []string) int {
 		var batch []fsEvent
 		ix.mu.RLock()
 		indexed, known := ix.dirs[dir]
+		indexed = append(nameBlob(nil), indexed...) // the map's own is rewritten in place by apply
 		_, parentKnown := ix.dirs[filepath.Dir(dir)]
 		ix.mu.RUnlock()
 		if !known {
@@ -776,7 +855,13 @@ func (ix *Index) StartWatch() {
 		ix.mu.Unlock()
 		return
 	}
+	// The watcher is published complete, with the loop that ends it
+	// already running: a StopWatch that came while the watches below were
+	// still being added found a watcher without its channels and closed nil.
+	stop, done := make(chan struct{}), make(chan struct{})
 	ix.watcher, ix.watchErr, ix.watchN, ix.watchLimit = w, nil, 0, false
+	ix.watchStop, ix.watchDone = stop, done
+	go ix.watchLoop(w, stop, done)
 	roots := append([]string{}, ix.roots...)
 	var dirs []string
 	if !w.Recursive() {
@@ -789,15 +874,18 @@ func (ix *Index) StartWatch() {
 
 	if w.Recursive() {
 		for _, r := range roots {
-			if err := w.Add(r); err != nil {
-				ix.mu.Lock()
-				ix.watchErr = err
+			err := w.Add(r)
+			ix.mu.Lock()
+			if ix.watcher != w {
 				ix.mu.Unlock()
-			} else {
-				ix.mu.Lock()
-				ix.watchN++
-				ix.mu.Unlock()
+				return // stopped meanwhile
 			}
+			if err != nil {
+				ix.watchErr = err
+			} else {
+				ix.watchN++
+			}
+			ix.mu.Unlock()
 		}
 	} else {
 		for _, d := range dirs {
@@ -806,11 +894,6 @@ func (ix *Index) StartWatch() {
 			}
 		}
 	}
-	stop, done := make(chan struct{}), make(chan struct{})
-	ix.mu.Lock()
-	ix.watchStop, ix.watchDone = stop, done
-	ix.mu.Unlock()
-	go ix.watchLoop(w, stop, done)
 }
 
 // addDirWatch adds one directory watch (non-recursive backends) and
@@ -829,11 +912,13 @@ func (ix *Index) addDirWatch(dir string) bool {
 		return false
 	}
 	if err := w.Add(dir); err != nil {
-		ix.mu.Lock()
-		if os.IsNotExist(err) {
-			ix.mu.Unlock()
+		// Only running out of watches ends it. A directory that is gone
+		// or may not be read is one directory: giving up there left
+		// everything sorted after it unwatched.
+		if !errors.Is(err, syscall.ENOSPC) && !errors.Is(err, syscall.EMFILE) && !errors.Is(err, syscall.ENFILE) {
 			return true
 		}
+		ix.mu.Lock()
 		ix.watchLimit, ix.watchErr = true, err
 		ix.mu.Unlock()
 		return false
@@ -909,7 +994,7 @@ func (ix *Index) apply(batch []fsEvent) {
 	var creates []string
 	for _, ev := range batch {
 		p := filepath.Clean(ev.Path)
-		if ix.exclude.skipPath(p) {
+		if ix.excluded(p) {
 			continue
 		}
 		removes[p] = true // a create is applied as remove + add, so it is idempotent

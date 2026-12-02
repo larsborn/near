@@ -36,6 +36,11 @@ type flatIndex struct {
 	dirFrom []int32 // first entry of each directory in the built part (grouped by directory)
 	built   int     // entries from the build; later appends follow ungrouped
 	count   int
+
+	// added holds the places (directory, ordinal) of the entries appended
+	// since the build. Such a place can have an older entry that is still
+	// true; search uses this to report it once.
+	added map[uint64]struct{}
 }
 
 // dirLow is directory di lowercased with forward slashes.
@@ -153,12 +158,19 @@ func (f *flatIndex) appendEntries(adds []flatAdd) {
 		f.off[len(f.off)-1] = int32(len(f.names)) // replace the end marker
 		f.dirIx = append(f.dirIx, di)
 		f.nameIx = append(f.nameIx, ad.nameIx)
+		if f.added == nil {
+			f.added = map[uint64]struct{}{}
+		}
+		f.added[entryKey(di, ad.nameIx)] = struct{}{}
 		f.names = append(f.names, lowerASCII(ad.name)...)
 		f.names = append(f.names, '\n')
 		f.off = append(f.off, int32(len(f.names)))
 		f.count++
 	}
 }
+
+// entryKey identifies a name by its directory and its place in it.
+func entryKey(dirIx, nameIx int32) uint64 { return uint64(uint32(dirIx))<<32 | uint64(uint32(nameIx)) }
 
 // appendLower appends name to dst, lowercased. Working in bytes keeps the
 // build from allocating a string per name.
@@ -223,12 +235,20 @@ func scanLiteral(m matcher) string {
 		return m.s
 	}
 	best, cur := "", ""
+	inClass := false
 	for _, r := range m.s {
-		if strings.ContainsRune("*?[]", r) {
+		// What stands between [ and ] lists alternatives and is not text
+		// that has to occur: "[abc]*.go" must not look for "abc".
+		if inClass {
+			inClass = r != ']'
+			continue
+		}
+		if strings.ContainsRune("*?[", r) {
 			if len(cur) > len(best) {
 				best = cur
 			}
 			cur = ""
+			inClass = r == '['
 			continue
 		}
 		cur += string(r)
@@ -287,6 +307,7 @@ func (f *flatIndex) search(ms []matcher, dirs map[string]nameBlob, max int) (out
 			scanTerm = lit
 		}
 	}
+	seen := map[uint64]bool{}
 	emit := func(k int) bool {
 		// The map may have moved on since this view was built: verify the
 		// entry still exists before reporting it.
@@ -294,6 +315,18 @@ func (f *flatIndex) search(ms []matcher, dirs map[string]nameBlob, max int) (out
 		name := dirs[d].at(int(f.nameIx[k]))
 		if name == nil || !equalLower(name, f.nameOf(k)) {
 			return true
+		}
+		// A name that was removed and added again in the same place (a
+		// file saved through a temporary one) has its old entry, still
+		// true, and the appended one: it is one file and is listed once.
+		if len(f.added) > 0 {
+			key := entryKey(f.dirIx[k], f.nameIx[k])
+			if _, twice := f.added[key]; twice {
+				if seen[key] {
+					return true
+				}
+				seen[key] = true
+			}
 		}
 		total++
 		if len(out) < max {

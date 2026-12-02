@@ -44,11 +44,14 @@ func (a *App) compareDirs(content bool) {
 		a.setStatus("Both panels show the same directory")
 		return
 	}
+	// Names are matched the way the file system matches them: where case
+	// does not count, Readme.txt and readme.txt are one entry, not two
+	// that are each missing on the other side.
 	byName := func(tab *Tab) map[string]*Entry {
 		m := map[string]*Entry{}
 		for i := range tab.Entries {
 			if !tab.Entries[i].IsUp {
-				m[tab.Entries[i].Name] = &tab.Entries[i]
+				m[foldPath(tab.Entries[i].Name)] = &tab.Entries[i]
 			}
 		}
 		return m
@@ -56,9 +59,9 @@ func (a *App) compareDirs(content bool) {
 	tm, om := byName(t), byName(o)
 	t.Selected, o.Selected = map[string]bool{}, map[string]bool{}
 	marked := 0
-	mark := func(tab *Tab, name string) {
-		if !tab.Selected[name] {
-			tab.Selected[name] = true
+	mark := func(tab *Tab, e *Entry) {
+		if !tab.Selected[e.Name] {
+			tab.Selected[e.Name] = true
 			marked++
 		}
 	}
@@ -67,34 +70,41 @@ func (a *App) compareDirs(content bool) {
 		other, ok := om[name]
 		switch {
 		case !ok:
-			mark(t, name)
-		case e.IsDir || other.IsDir:
+			mark(t, e)
+		case e.IsDir != other.IsDir:
+			// A file on one side and a directory on the other have only
+			// the name in common.
+			mark(t, e)
+			mark(o, other)
+		case e.IsDir:
 			// Present on both sides; directories are not compared further.
 		case e.Size != other.Size:
-			mark(t, name)
-			mark(o, name)
-		case !e.ModTime.Equal(other.ModTime):
+			mark(t, e)
+			mark(o, other)
+		case !content && !e.ModTime.Equal(other.ModTime):
 			if e.ModTime.After(other.ModTime) {
-				mark(t, name)
+				mark(t, e)
 			} else {
-				mark(o, name)
+				mark(o, other)
 			}
 		case content:
 			compared++
-			if !a.progress("Comparing contents", name, -1, -1) {
+			if !a.progress("Comparing contents", e.Name, -1, -1) {
 				a.setStatus("Compare cancelled")
 				return
 			}
-			same, err := sameContent(filepath.Join(t.Path, name), filepath.Join(o.Path, name))
+			// By content, the bytes decide and the times do not: two
+			// copies of one file unpacked at different moments are the same.
+			same, err := sameContent(filepath.Join(t.Path, e.Name), filepath.Join(o.Path, other.Name))
 			if err != nil || !same {
-				mark(t, name)
-				mark(o, name)
+				mark(t, e)
+				mark(o, other)
 			}
 		}
 	}
-	for name := range om {
+	for name, e := range om {
 		if _, ok := tm[name]; !ok {
-			mark(o, name)
+			mark(o, e)
 		}
 	}
 	if marked == 0 {
@@ -178,7 +188,8 @@ type DiffViewer struct {
 	rows        []diffRow
 	top         int
 	changes     int
-	off         int // horizontal scroll
+	off         int  // horizontal scroll
+	exact       bool // false: too different to align line by line (diffMaxD)
 }
 
 func newDiffViewer(p1, p2 string) (*DiffViewer, error) {
@@ -215,7 +226,7 @@ func newDiffViewer(p1, p2 string) (*DiffViewer, error) {
 		return nil, err
 	}
 	v := &DiffViewer{left: p1, right: p2}
-	v.rows = diffRows(l, r)
+	v.rows, v.exact = diffRowsExact(l, r)
 	for _, row := range v.rows {
 		if row.kind != '=' {
 			v.changes++
@@ -227,7 +238,14 @@ func newDiffViewer(p1, p2 string) (*DiffViewer, error) {
 // diffRows aligns two line lists using Myers' algorithm. Runs of removed
 // and added lines are paired up into "changed" rows.
 func diffRows(a, b []string) []diffRow {
-	ops := myersDiff(a, b)
+	rows, _ := diffRowsExact(a, b)
+	return rows
+}
+
+// diffRowsExact also reports whether the lines were really compared one by
+// one (see diffMaxD).
+func diffRowsExact(a, b []string) ([]diffRow, bool) {
+	ops, exact := myersDiffMax(a, b, diffMaxD)
 	var rows []diffRow
 	i := 0
 	for i < len(ops) {
@@ -267,7 +285,7 @@ func diffRows(a, b []string) []diffRow {
 			rows = append(rows, row)
 		}
 	}
-	return rows
+	return rows, exact
 }
 
 type diffOp struct {
@@ -275,32 +293,90 @@ type diffOp struct {
 	a, b int  // indexes into the two inputs
 }
 
-// myersDiff returns the edit script turning a into b.
+// diffMaxD is how many insertions and deletions a line-by-line comparison
+// may need. The search keeps a row of numbers for every one of them, two
+// more each time, so memory grows with the square: unlimited, two unrelated
+// files of 3000 lines took 563 MB and two of 20000 would have taken 25 GB.
+// 4000 costs at most 64 MB.
+const diffMaxD = 4000
+
+// myersDiff returns the edit script turning a into b. Files that differ in
+// more than diffMaxD lines are not compared line by line: what they have in
+// common at the start and at the end is matched, the rest is reported as
+// removed and added, and exact is false.
 func myersDiff(a, b []string) []diffOp {
+	ops, _ := myersDiffMax(a, b, diffMaxD)
+	return ops
+}
+
+func myersDiffMax(a, b []string, maxD int) (ops []diffOp, exact bool) {
+	// The common start and end need no search.
+	pre := 0
+	for pre < len(a) && pre < len(b) && a[pre] == b[pre] {
+		pre++
+	}
+	suf := 0
+	for suf < len(a)-pre && suf < len(b)-pre && a[len(a)-1-suf] == b[len(b)-1-suf] {
+		suf++
+	}
+	for i := 0; i < pre; i++ {
+		ops = append(ops, diffOp{'=', i, i})
+	}
+	mid, exact := myersMiddle(a[pre:len(a)-suf], b[pre:len(b)-suf], maxD)
+	for _, op := range mid {
+		ops = append(ops, diffOp{op.kind, op.a + pre, op.b + pre})
+	}
+	for i := suf; i > 0; i-- {
+		ops = append(ops, diffOp{'=', len(a) - i, len(b) - i})
+	}
+	return ops, exact
+}
+
+// myersMiddle is Myers' algorithm proper. Of each round it keeps only the
+// diagonals that round could reach, not the whole row.
+func myersMiddle(a, b []string, maxD int) ([]diffOp, bool) {
 	n, m := len(a), len(b)
 	max := n + m
 	if max == 0 {
-		return nil
+		return nil, true
 	}
-	v := make([]int, 2*max+2)
-	var trace [][]int
+	v := make([]int32, 2*max+2)
 	idx := func(k int) int { return k + max }
+	var trace [][]int32 // per round: v[lo..hi]
+	var lows []int      // per round: lo
 	found := false
 	for d := 0; d <= max && !found; d++ {
-		trace = append(trace, append([]int(nil), v...))
+		if d > maxD {
+			// Too different: everything on the left goes, everything on
+			// the right comes.
+			ops := make([]diffOp, 0, max)
+			for i := range a {
+				ops = append(ops, diffOp{'-', i, 0})
+			}
+			for j := range b {
+				ops = append(ops, diffOp{'+', n, j})
+			}
+			return ops, false
+		}
+		lo, hi := idx(-d)-1, idx(d)+1
+		if lo < 0 {
+			lo = 0
+		}
+		trace = append(trace, append([]int32(nil), v[lo:hi+1]...))
+		lows = append(lows, lo)
 		for k := -d; k <= d; k += 2 {
 			var x int
 			if k == -d || (k != d && v[idx(k-1)] < v[idx(k+1)]) {
-				x = v[idx(k+1)]
+				x = int(v[idx(k+1)])
 			} else {
-				x = v[idx(k-1)] + 1
+				x = int(v[idx(k-1)]) + 1
 			}
 			y := x - k
 			for x < n && y < m && a[x] == b[y] {
 				x++
 				y++
 			}
-			v[idx(k)] = x
+			v[idx(k)] = int32(x)
 			if x >= n && y >= m {
 				found = true
 				break
@@ -311,15 +387,15 @@ func myersDiff(a, b []string) []diffOp {
 	var ops []diffOp
 	x, y := n, m
 	for d := len(trace) - 1; d >= 0; d-- {
-		vv := trace[d]
+		at := func(k int) int { return int(trace[d][idx(k)-lows[d]]) }
 		k := x - y
 		var prevK int
-		if k == -d || (k != d && vv[idx(k-1)] < vv[idx(k+1)]) {
+		if k == -d || (k != d && at(k-1) < at(k+1)) {
 			prevK = k + 1
 		} else {
 			prevK = k - 1
 		}
-		prevX := vv[idx(prevK)]
+		prevX := at(prevK)
 		prevY := prevX - prevK
 		for x > prevX && y > prevY {
 			x--
@@ -339,7 +415,7 @@ func myersDiff(a, b []string) []diffOp {
 	for i, j := 0, len(ops)-1; i < j; i, j = i+1, j-1 {
 		ops[i], ops[j] = ops[j], ops[i]
 	}
-	return ops
+	return ops, true
 }
 
 func (v *DiffViewer) rowsVisible(a *App) int { return maxInt(1, a.h-2) }
@@ -438,6 +514,9 @@ func (v *DiffViewer) Draw(a *App) {
 		draw(half+1, a.w-half-1, row.right, row.rno, row.rno > 0 || row.kind == '=')
 	}
 	foot := fmt.Sprintf(" %d differing rows   n/p: next/previous   Left/Right: scroll   Esc: close ", v.changes)
+	if !v.exact {
+		foot = " The files differ too much to be aligned line by line; only their common start and end are matched.   Esc: close "
+	}
 	a.fill(0, a.h-1, a.w, 1, th.KeyLabel)
 	a.print(0, a.h-1, a.w, th.KeyLabel, fitLeft(foot, a.w))
 }
