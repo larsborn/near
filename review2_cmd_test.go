@@ -62,7 +62,7 @@ func TestNamesAreQuotedUnlessKnownHarmless(t *testing.T) {
 			t.Errorf("%q is not quoted", s)
 		}
 	}
-	for _, s := range []string{"file.txt", "Größe-2_final.tar.gz", "a/b", "x@y+z", "日本語.md"} {
+	for _, s := range []string{"file.txt", "Größe-2_final.tar.gz", "a/b", "x@y+z", "日本語.md", "RUNNER~1"} {
 		if needsQuoting(s) {
 			t.Errorf("%q is quoted", s)
 		}

@@ -36,7 +36,7 @@ func needsQuoting(s string) bool {
 	for _, r := range s {
 		switch {
 		case unicode.IsLetter(r) || unicode.IsDigit(r):
-		case strings.ContainsRune("._-/+@:", r):
+		case strings.ContainsRune("._-/+@:~", r): // "~" only means something in front (RUNNER~1)
 		case r == '\\' && runtime.GOOS == "windows":
 		default:
 			return true
