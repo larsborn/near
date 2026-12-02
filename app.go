@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -166,8 +167,21 @@ func newApp(cfg *Config, s tcell.Screen) *App {
 
 func buildKeymap(cfg *Config) map[string]string {
 	km := map[string]string{}
-	for action, keys := range cfg.Keys {
-		for _, k := range keys {
+	// A key bound to two actions goes to the one the user's file changed,
+	// and otherwise to the same one every time: taken in the order a map
+	// happens to give, the winner differed from one start to the next.
+	actions := make([]string, 0, len(cfg.Keys))
+	for action := range cfg.Keys {
+		actions = append(actions, action)
+	}
+	sort.Slice(actions, func(i, j int) bool {
+		if ui, uj := cfg.userKeys[actions[i]], cfg.userKeys[actions[j]]; ui != uj {
+			return uj // defaults first, so that the user's bindings overwrite them
+		}
+		return actions[i] > actions[j]
+	})
+	for _, action := range actions {
+		for _, k := range cfg.Keys[action] {
 			if n := normKey(k); n != "" {
 				km[n] = action
 			}
@@ -508,6 +522,12 @@ func (a *App) handleKey(ev *tcell.EventKey) {
 		}
 	}
 	action, bound := a.keymap[name]
+	// The panels are not on screen: what would act on their cursor, their
+	// selection or the entry under it does nothing, and a character bound
+	// to such an action (+ - * Space) is typed instead.
+	if a.hideAll && bound && panelOnly(action) {
+		action, bound = "", false
+	}
 	typing := len(a.cmd.Text) > 0
 	plainRune := ev.Key() == tcell.KeyRune && ev.Modifiers()&(tcell.ModCtrl|tcell.ModAlt|tcell.ModMeta) == 0
 	altRune := ev.Key() == tcell.KeyRune && ev.Modifiers()&(tcell.ModAlt|tcell.ModMeta) != 0 && ev.Modifiers()&tcell.ModCtrl == 0
@@ -515,6 +535,9 @@ func (a *App) handleKey(ev *tcell.EventKey) {
 	// Alt+<character> that is not bound starts a quick search in the panel,
 	// unless nothing in it starts with that character.
 	if altRune && !bound {
+		if a.hideAll {
+			return // nothing to search in
+		}
 		a.qsText = append(a.qsText[:0], ev.Rune())
 		if a.quickSearchJump(0) {
 			a.qsActive = true
@@ -872,6 +895,9 @@ func (a *App) doAction(action string) {
 					// up after itself. A block on a slow share can take a
 					// moment, hence the limit.
 					a.transfers.waitIdle(5 * time.Second)
+					if a.running != nil {
+						a.stopCommand()
+					}
 					a.quit = true
 				}
 			})
@@ -1090,6 +1116,11 @@ func (a *App) doAction(action string) {
 	case "swap_panels":
 		a.panels[0], a.panels[1] = a.panels[1], a.panels[0]
 		a.active = 1 - a.active
+		// Which side is hidden stays; the active panel must not end up
+		// being the one that is not on screen.
+		if a.hidden[a.active] && !a.hidden[1-a.active] {
+			a.active = 1 - a.active
+		}
 	case "sync_other":
 		o := a.other()
 		if err := a.navigate(o, t.Path, ""); err != nil {
@@ -1098,11 +1129,11 @@ func (a *App) doAction(action string) {
 	case "locations":
 		a.showLocations()
 	case "goto_path":
-		a.input("Go to directory", "Path:", t.Path, func(s string) {
+		a.input("Go to directory", "Path:", t.diskDir(), func(s string) {
 			if strings.TrimSpace(s) == "" {
 				return
 			}
-			if err := a.navigate(a.tab(), userPath(a.tab().Path, s), ""); err != nil {
+			if err := a.navigate(a.tab(), userPath(a.tab().diskDir(), s), ""); err != nil {
 				a.setErr(err)
 			}
 		})

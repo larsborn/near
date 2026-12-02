@@ -176,6 +176,8 @@ func (q *transferQueue) post(ev tcell.Event) {
 		e.SetEventNow()
 	case *EventTransferDone:
 		e.SetEventNow()
+		postSurely(q.screen, ev) // progress may be dropped, the end may not
+		return
 	}
 	_ = q.screen.PostEvent(ev)
 }

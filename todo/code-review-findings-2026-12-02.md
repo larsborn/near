@@ -20,37 +20,6 @@ choice (marked *decision*) need a `decisions/` record.
 
 ## A. Losing or damaging files, or acting on the wrong thing
 
-4. **A file name can run a command: placeholders are expanded inside inserted names** —
-   confirmed for the string, not executed. `insertIntoCmd` (`cmdline.go:52`) quotes the
-   name, then `runCommandLine` (`cmdline.go:98`) runs `expandPlaceholders` over the whole
-   line, and its `strings.Replacer` (`commands.go:44`) also replaces `{file}` *inside* the
-   name. Observed with a file called `{file}&calc.exe`: the command line shows
-   `type "{file}&calc.exe"`, what is run is `type ""{file}&calc.exe"&calc.exe"` — the `&`
-   is outside the quotes. On Unix `{file}$(cmd)` does the same. The same re-expansion
-   happens to names put in by `!&` in Apply command (`applycmd.go:206`) and menu commands
-   (`usermenu.go:521`), and by `queueTyped` (`console.go:622`). The name has to come from
-   somewhere hostile (an archive, a download) and the user has to use it in a command.
-   Related, read: `insertIntoCmd`'s list of characters that trigger quoting lacks the
-   backtick, newline, `%`, `^`, `~`, `#`, `!`, `,`, `;` and `=`; Windows `shQuote` does
-   not handle a trailing backslash (`{dir}` on a drive root gives `"C:\"`, which programs
-   parse as an escaped quote — the string is confirmed, the consequence read) nor `%VAR%`.
-   *Fix:* expand FAR symbols and `{}` placeholders in one pass over the *template* only,
-   never over substituted text; quote on an allow-list instead of a deny-list.
-
-10. **Ctrl+U with one panel hidden makes the invisible panel the active one** —
-    confirmed. `swap_panels` (`app.go:1090`) swaps the panels and flips `a.active`, but
-    `a.hidden` is per slot. Observed after hiding the right panel and swapping:
-    `active=1 hidden=[false true]`. F5/F6/F8 and the cursor keys then act on a panel that
-    is not on screen. *Fix:* apply `togglePanel`'s invariant after the swap.
-
-11. **In the console view keys still reach the hidden panels** — confirmed.
-    `decisions/console-view-semantics.md` says "nothing reaches the hidden panels" and the
-    comment at `app.go:471` repeats it, but only a few keys are handled there; the rest
-    fall through to the keymap. Observed with `hideAll`: Esc on an empty line moved the
-    panel from `alpha` to its parent; F8 opened the delete confirmation for an entry that
-    is not visible. Unbound Alt+letter starts a quick search there the same way (read).
-    *Fix:* in the console view, let only an explicit list of actions through. *decision*
-
 12. **Leaving an archive or a search can leave the old listing under a new path** —
     read in part. `leaveArchive` (`zip.go:153`) and `leaveFind` clear the mode and set
     `t.Path` before `loadTab`; reported: when that read is abandoned with Esc in the
@@ -73,22 +42,6 @@ choice (marked *decision*) need a `decisions/` record.
     Windows and can be seconds with fsnotify (one watch per directory), exactly after the
     search dialog was first opened. *Fix:* create the channels before publishing.
 
-19. **A "finished" event can be dropped, and then NEAR waits for ever** — read.
-    `Screen.PostEvent` does not block; it returns `ErrEventQFull` when the queue (256
-    events with the terminfo screen) is full, and every caller ignores that
-    (`console.go:513`, `transfers.go:180`, `search.go:373`). While the loop is not polling
-    — an external editor or Shift+Enter program via `runShell`, a long delete or compare —
-    a background copy posts progress every 80 ms and fills it in about 20 s. A lost
-    `EventCommandDone` leaves `a.running` set: every later command is refused with "a
-    command is still running" until NEAR is restarted. A lost `EventTransferDone` hides a
-    failed copy's error. *Fix:* post the "done" events with `PostEventWait`.
-
-20. **A queued command that cannot start strands the ones behind it** — read.
-    `runInConsole` returns on a `cmd.Start` error (`console.go:459-465`) without posting a
-    done event; reported: the rest of `cmdQueue` then stays queued, the panels are not
-    restored, and the stale commands run after some later, unrelated command.
-    *Fix:* on a start failure go on to the next command or clear the queue.
-
 21. **Find file with text opens anything** — reported (Linux/macOS). `matchContent`
     (`findfile.go:555-586`) opens every non-directory: a named pipe blocks for ever, a
     device is read endlessly, and Esc is only polled between files. Same gap as item 11 of
@@ -102,14 +55,6 @@ choice (marked *decision*) need a `decisions/` record.
     a window of the line, and wrap only the rows shown.
 
 ## C. The fixes of the first review that are incomplete
-
-24. **Console output: a UTF-8 character split across two reads garbles the second read**
-    (first review's item 17) — confirmed. `utf8Text` (`console_windows.go:80`) allows an
-    incomplete character at the *end* of a read only; the next read starts with
-    continuation bytes, is not valid UTF-8, and is decoded as code page 437/850 in full.
-    Observed for "grüße schön" split after the first byte of "ü":
-    `"gr\xc3╝├ƒe sch├╢n\n"`. The regression test checks only the first half. *Fix:* keep
-    the incomplete tail in the reader and prepend it before deciding.
 
 27. **Smaller ones in the same commits** — read or reported. `copyFile` now does
     `Chmod(perm|0o600)` on the temp file, which ignores the umask: a 0666 source becomes
@@ -135,12 +80,6 @@ choice (marked *decision*) need a `decisions/` record.
     `a.go`, `b.go`, `abc.go` exist, the query returns `abc.go` only. *Fix:* skip from `[`
     to its `]`.
 
-31. **Output that arrives within 30 ms of the last redraw is not shown** — read. The
-    reader (`console.go:490`) drops the redraw event when one was posted less than 30 ms
-    ago and never makes up for it, and the loop has no timer: a prompt printed right after
-    a burst ("Stage this hunk?") stays invisible until a key is pressed. *Fix:* a trailing
-    post from a timer.
-
 33. **Compare folders** — read. A file and a directory of the same name are not marked
     (`compare.go:71`); names are matched exactly on Windows, so `Readme.txt` and
     `readme.txt` are both "missing"; with "by content", files of equal size and different
@@ -156,10 +95,6 @@ choice (marked *decision*) need a `decisions/` record.
     (Linux); the search dialog puts the cursor back on the first result whenever the index
     count changes; `RebuildAsync` checks `Building()` before it is set; a watcher read
     loop that ends on an error says nothing; `watchN` never goes down.
-
-36. **Which action a doubly bound key runs changes from start to start** — reported.
-    `buildKeymap` (`app.go:167`) ranges over a map; a user binding that collides with a
-    default wins or loses at random.
 
 ## E. Smaller
 All reported, none read back unless said. `cd build && make` is taken whole as a path.

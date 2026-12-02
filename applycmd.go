@@ -203,14 +203,15 @@ func (a *App) applyExpanded(template string, targets []Entry) {
 	}
 	lines := make([]string, 0, len(targets))
 	for _, e := range targets {
-		lines = append(lines, a.expandPlaceholders(expandApply(template, t.Path, e, listFile, strings.Join(all, " "))))
+		lines = append(lines, a.expandTemplate(template, e, t.Current(), listFile, strings.Join(all, " ")))
 	}
 	t.Selected = map[string]bool{}
 	a.queueCommands(lines, t.Path)
 }
 
 // expandApply applies FAR's substitutions for one entry.
-func expandApply(tpl, dir string, e Entry, listFile, allNames string) string {
+// more are further pairs for the same pass (NEAR's own placeholders).
+func expandApply(tpl, dir string, e Entry, listFile, allNames string, more ...string) string {
 	name := e.Name
 	ext := e.Ext()
 	base := name
@@ -228,7 +229,7 @@ func expandApply(tpl, dir string, e Entry, listFile, allNames string) string {
 	// Longest tokens first so "!.!" is not read as "!" + ".!". As in FAR the
 	// symbols are inserted as they are: quote them yourself ("!.!") where a
 	// name with spaces matters. !& quotes each name.
-	r := strings.NewReplacer(
+	r := strings.NewReplacer(append([]string{
 		"!!", "\x00",
 		"!@!", listFile,
 		"!.!", name,
@@ -239,7 +240,7 @@ func expandApply(tpl, dir string, e Entry, listFile, allNames string) string {
 		"!/", strings.TrimSuffix(dir, string(filepath.Separator)),
 		"!:", drive,
 		"!", base,
-	)
+	}, more...)...)
 	return strings.ReplaceAll(r.Replace(tpl), "\x00", "!")
 }
 

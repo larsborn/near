@@ -75,6 +75,43 @@ func decodeConsoleOutput(b []byte) []byte {
 
 const cpUTF8 = 65001
 
+// newConsoleDecoder returns decodeConsoleOutput for a stream of reads, and
+// a function that gives up what is still held back when the stream ends.
+// A read can end in the middle of a UTF-8 character. Its first bytes are
+// kept and judged together with the rest: looked at one read at a time,
+// the read that began with the rest of the character was no valid UTF-8
+// and went through the code page whole, umlauts and all.
+func newConsoleDecoder() (decode func([]byte) []byte, rest func() []byte) {
+	var held []byte
+	decode = func(b []byte) []byte {
+		if len(held) > 0 {
+			b = append(held, b...)
+			held = nil
+		}
+		cut := 0
+		for n := 1; n < utf8.UTFMax && n <= len(b); n++ {
+			tail := b[len(b)-n:]
+			if utf8.RuneStart(tail[0]) {
+				if tail[0] >= 0xC2 && !utf8.FullRune(tail) {
+					cut = n
+				}
+				break
+			}
+		}
+		if body := b[:len(b)-cut]; utf8.Valid(body) {
+			held = append([]byte(nil), b[len(b)-cut:]...)
+			return body
+		}
+		return decodeConsoleOutput(b)
+	}
+	rest = func() []byte {
+		b := held
+		held = nil
+		return decodeConsoleOutput(b)
+	}
+	return decode, rest
+}
+
 // utf8Text reports whether b is UTF-8, allowing for a last character whose
 // remaining bytes arrive with the next read.
 func utf8Text(b []byte) bool {

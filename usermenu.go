@@ -518,7 +518,7 @@ func (a *App) menuCommandLine(it MenuItem, targets []Entry, listFile string) str
 			if strings.TrimSpace(line) == "" {
 				continue
 			}
-			cmds = append(cmds, a.expandFor(expandApply(line, t.Path, e, listFile, strings.Join(all, " ")), &e))
+			cmds = append(cmds, a.expandTemplate(line, e, &e, listFile, strings.Join(all, " ")))
 		}
 	}
 	return strings.Join(cmds, commandSeparator())

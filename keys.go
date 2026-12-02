@@ -195,6 +195,22 @@ func (a *App) copyPathKey(name string) (ok, dirOnly bool) {
 }
 
 // actionHelp documents every built-in action, in display order.
+// panelOnly reports whether an action works on what a panel shows — its
+// cursor, its selection, the entry under the cursor — and therefore has no
+// meaning while the panels are hidden behind the console view.
+func panelOnly(action string) bool {
+	switch action {
+	case "up", "down", "page_up", "page_down", "home", "end", "enter", "up_dir", "switch_panel",
+		"select", "select_down", "select_up", "select_to_home", "select_to_end", "select_page_up",
+		"select_page_down", "select_pattern", "unselect_pattern", "invert_selection", "select_all", "unselect_all",
+		"view", "edit", "edit_external", "copy_path", "copy", "copy_as", "move", "rename", "mass_rename",
+		"mkdir", "delete", "delete_permanent", "notes", "quick_search", "sort", "context_menu", "apply_command",
+		"compare":
+		return true
+	}
+	return false
+}
+
 var actionHelp = []struct{ Action, Help string }{
 	{"help", "Show this help"},
 	{"quit", "Quit"},

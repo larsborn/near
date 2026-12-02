@@ -23,7 +23,7 @@ func watchInterrupts(s tcell.Screen) {
 		for range ch {
 			ev := &EventInterrupt{}
 			ev.SetEventNow()
-			_ = s.PostEvent(ev)
+			postSurely(s, ev)
 		}
 	}()
 }

@@ -56,7 +56,7 @@ func (a *App) completions(tok string) []completion {
 	}
 	dir = expandPath(dir)
 	if !filepath.IsAbs(dir) {
-		dir = filepath.Join(a.tab().Path, dir)
+		dir = filepath.Join(a.tab().diskDir(), dir) // where the command will run
 	}
 	des, err := os.ReadDir(dir)
 	if err != nil {

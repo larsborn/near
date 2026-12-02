@@ -94,7 +94,7 @@ func (d *SearchDialog) update(a *App) {
 		out, total, capped := ix.Search(q, max)
 		ev := &EventSearchResult{gen: gen, query: q, results: out, total: total, capped: capped, indexN: n}
 		ev.SetEventNow()
-		_ = screen.PostEvent(ev)
+		postSurely(screen, ev) // lost, the dialog would wait for this search for ever
 	}()
 }
 

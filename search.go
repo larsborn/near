@@ -365,6 +365,8 @@ func (ix *Index) post(ev tcell.Event) {
 	switch e := ev.(type) {
 	case *EventIndexDone:
 		e.SetEventNow()
+		postSurely(s, ev) // the end of a build must arrive; progress may be dropped
+		return
 	case *EventIndexChanged:
 		e.SetEventNow()
 	case *EventIndexProgress:

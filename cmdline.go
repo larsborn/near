@@ -49,7 +49,7 @@ func (a *App) drawCmdLine() {
 
 // insertIntoCmd appends a name (quoted when needed) and a space.
 func (a *App) insertIntoCmd(s string) {
-	if strings.ContainsAny(s, " \t'\"$&|<>();*?[]{}\\") {
+	if needsQuoting(s) {
 		s = shQuote(s)
 	}
 	text := a.cmd.String()
@@ -112,7 +112,18 @@ func (a *App) handleCd(line string) bool {
 	case line == "cd" || line == "cd ~":
 		target, _ = os.UserHomeDir()
 	case strings.HasPrefix(line, "cd ") || strings.HasPrefix(line, "cd\t"):
-		target = strings.Trim(strings.TrimSpace(line[3:]), `"'`)
+		target = strings.TrimSpace(line[3:])
+		// "cd build && make" is a command line, not a directory: the shell
+		// gets it. (It changes directory for that line only, as in a shell
+		// started for one command.) A directory really called "R&D" is
+		// still a directory.
+		if strings.ContainsAny(target, "&|;<>") && !isDir(userPath(t.diskDir(), strings.Trim(target, `"'`))) {
+			return false
+		}
+		if runtime.GOOS == "windows" && len(target) > 2 && strings.EqualFold(target[:3], "/d ") {
+			target = strings.TrimSpace(target[3:]) // cmd's "also change the drive", which NEAR always does
+		}
+		target = strings.Trim(target, `"'`)
 		if target == "" {
 			return false
 		}
@@ -131,7 +142,7 @@ func (a *App) handleCd(line string) bool {
 	if target == "-" {
 		return false
 	}
-	if err := a.navigate(t, userPath(t.Path, target), ""); err != nil {
+	if err := a.navigate(t, userPath(t.diskDir(), target), ""); err != nil {
 		a.setErr(err)
 	}
 	return true

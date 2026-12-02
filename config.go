@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -66,9 +67,12 @@ type Config struct {
 	Menus               []Menu              `toml:"menus"`
 	Bookmarks           []Bookmark          `toml:"bookmarks"`
 
-	dir     string // directory holding config, state and index cache
-	path    string
-	reindex bool // -reindex: rebuild the search index at start-up
+	dir string // directory holding config, state and index cache
+	// userKeys are the actions whose keys the user's file sets differently
+	// from the defaults; where a key is bound twice, they win.
+	userKeys map[string]bool
+	path     string
+	reindex  bool // -reindex: rebuild the search index at start-up
 }
 
 func configDir(override string) string {
@@ -94,6 +98,10 @@ func loadConfig(path string) (*Config, error) {
 	cfg := &Config{}
 	if _, err := toml.Decode(defaultConfigText(), cfg); err != nil {
 		return nil, fmt.Errorf("internal default config: %w", err)
+	}
+	defaultKeys := map[string][]string{}
+	for action, keys := range cfg.Keys {
+		defaultKeys[action] = slices.Clone(keys)
 	}
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		_ = os.MkdirAll(dir, 0o755)
@@ -127,6 +135,12 @@ func loadConfig(path string) (*Config, error) {
 	}
 	if cfg.NotesFile == "" {
 		cfg.NotesFile = ".near-notes"
+	}
+	cfg.userKeys = map[string]bool{}
+	for action, keys := range cfg.Keys {
+		if def, ok := defaultKeys[action]; !ok || !slices.Equal(def, keys) {
+			cfg.userKeys[action] = true
+		}
 	}
 	cfg.dir = dir
 	cfg.path = path

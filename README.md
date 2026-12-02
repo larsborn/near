@@ -390,6 +390,10 @@ Placeholders in `command` and `cwd` are quoted for the shell:
 | `{dir}` / `{other}`   | this panel's / the other panel's directory                   |
 | `{name}` / `{ext}`    | current name without extension / extension without dot       |
 
+They also work on the command line, where text inside quotes is left alone:
+a file name inserted with `Ctrl+Enter` is never read as a placeholder, even
+if the file is called `{file}`.
+
 Items run like commands typed on the command line: output captured into the
 console view, panels back when the command ends with the output kept under
 them. Item flags: `nowait` (hand the terminal to an interactive program, no

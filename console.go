@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -444,23 +445,24 @@ func (a *App) runInConsole(cmdline, cwd string) {
 	cmd.Dir = cwd
 	cmd.Env = consoleEnv(a.w, a.h-bottomRows)
 	setProcessGroup(cmd)
+	a.console.Println(a.prompt()+cmdline, a.theme.CmdPrompt)
 	pr, pw, err := os.Pipe()
 	if err != nil {
-		a.setErr(err)
+		a.startFailed(err)
 		return
 	}
 	cmd.Stdout, cmd.Stderr = pw, pw
 	stdin, err := cmd.StdinPipe() // typed lines reach the command (Enter sends, Ctrl+D ends)
 	if err != nil {
-		a.setErr(err)
+		pw.Close()
+		pr.Close()
+		a.startFailed(err)
 		return
 	}
-	a.console.Println(a.prompt()+cmdline, a.theme.CmdPrompt)
 	if err := cmd.Start(); err != nil {
 		pw.Close()
 		pr.Close()
-		a.console.Println(err.Error(), a.theme.StatusErr)
-		a.hideAll = true
+		a.startFailed(err)
 		return
 	}
 	pw.Close()
@@ -483,18 +485,37 @@ func (a *App) runInConsole(cmdline, cwd string) {
 		defer pr.Close()
 		buf := make([]byte, 32*1024)
 		last := time.Time{}
+		show := func() {
+			ev := &EventConsole{}
+			ev.SetEventNow()
+			_ = screen.PostEvent(ev)
+		}
+		// Redraws are at most one per consoleRedrawGap; output that comes
+		// sooner is drawn by a later one. Without that later one, a prompt
+		// printed right after a burst ("Stage this hunk?") stayed
+		// invisible until a key was pressed.
+		var later atomic.Bool
+		decode, rest := newConsoleDecoder()
 		for {
 			n, err := pr.Read(buf)
 			if n > 0 {
-				con.Feed(decodeConsoleOutput(buf[:n]))
-				if time.Since(last) > 30*time.Millisecond {
-					ev := &EventConsole{}
-					ev.SetEventNow()
-					_ = screen.PostEvent(ev)
+				con.Feed(decode(buf[:n]))
+				if time.Since(last) > consoleRedrawGap {
+					show()
 					last = time.Now()
+				} else if later.CompareAndSwap(false, true) {
+					time.AfterFunc(consoleRedrawGap, func() {
+						defer guard()
+						later.Store(false)
+						show()
+					})
 				}
 			}
 			if err != nil {
+				if tail := rest(); len(tail) > 0 {
+					con.Feed(tail)
+					show()
+				}
 				return
 			}
 		}
@@ -510,8 +531,44 @@ func (a *App) runInConsole(cmdline, cwd string) {
 		}
 		ev := &EventCommandDone{err: werr}
 		ev.SetEventNow()
-		_ = screen.PostEvent(ev)
+		postSurely(screen, ev)
 	}()
+}
+
+// consoleRedrawGap is the shortest time between two redraws for output.
+const consoleRedrawGap = 30 * time.Millisecond
+
+// postSurely posts an event that must not be lost. PostEvent gives up when
+// the queue is full — which it is after some seconds in which the loop did
+// not poll, an external editor being open while a copy reports progress —
+// and a "finished" that goes missing leaves NEAR waiting for a command or
+// a transfer that ended long ago. Such an event waits for room instead.
+func postSurely(screen tcell.Screen, ev tcell.Event) {
+	if screen.PostEvent(ev) == nil {
+		return
+	}
+	go func() {
+		defer guard()
+		screen.PostEventWait(ev)
+	}()
+}
+
+// startFailed is what happens when a command could not be started at all:
+// it has no end to wait for, so what its end would have done is done here.
+// The commands queued behind it still get their turn.
+func (a *App) startFailed(err error) {
+	a.console.Println(err.Error(), a.theme.StatusErr)
+	if len(a.cmdQueue) > 0 {
+		a.startQueued()
+		return
+	}
+	if a.restorePanels {
+		a.hideAll, a.restorePanels = false, false
+		a.ensureConsoleBand()
+		a.reloadAll()
+		return
+	}
+	a.hideAll = true
 }
 
 // consoleDrainGrace is how long a finished command's output is waited for
