@@ -15,15 +15,16 @@ Below is what was **not** done. Almost all of it was *reported* by a reviewer re
 code and never read back or reproduced, so each item needs checking before it is believed.
 Delete an item when it is fixed or shown to be wrong; delete the file when it is empty.
 
-## Not verified on the platform it concerns
-- The Linux/macOS-only fixes were written on Windows and compile for linux, darwin and
-  freebsd; their tests (`review2_unix_test.go`: pipes not read, case-only rename clash,
-  `.trashinfo` path, umask of a copy, Find not following a link to its parent, and the
-  symlink test in `review2_fsops_test.go`, which is skipped on Windows without the
-  privilege) run only in CI. Look at the ubuntu and macos jobs of the commit that added
-  them.
-- `xdg-open` failing fast is now reported (`platform_other.go`, 400 ms wait) — untried.
-- macOS "Get Info" AppleScript escaping (`shellmenu_other.go`) — untried.
+## Verified only by CI, not by hand
+- The Linux/macOS-only fixes were written on Windows. Their tests
+  (`review2_unix_test.go`: pipes not read, case-only rename clash, `.trashinfo` path, umask
+  of a copy, Find not following a link to its parent; and the symlink test in
+  `review2_fsops_test.go`, skipped on Windows without the privilege) passed on the ubuntu
+  and macos runners for commit `98076d3` on 2026-12-02 — the first run green on all three
+  systems since 2026-11-28. Nobody has used these paths on a real Linux or macOS desktop.
+- `xdg-open` failing fast is now reported (`platform_other.go`, 400 ms wait), and macOS
+  "Get Info" escapes backslashes in its AppleScript (`shellmenu_other.go`) — neither has a
+  test or was tried.
 
 ## Still open: can lose or expose something
 - **Recycle Bin switched off, or an entry larger than the bin** (Windows, local disk):

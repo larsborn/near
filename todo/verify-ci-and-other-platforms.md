@@ -17,6 +17,15 @@ built and published by `release.yml` on 2026-10-25.
   process-group kill of a console command, the FreeDesktop trash on a second filesystem
   (`.Trash-<uid>`).
 
+## Status 2026-12-02
+CI was red from 2026-11-28 to 2026-12-02 without anyone noticing: on windows
+`TestJournalPositionsStandWithoutAWatcher` (the runner's temporary directory is given by
+its short name, `RUNNER~1`, and the journal names directories by their long one — a real
+bug in `syncDirs`, fixed with `finalPath`), on macos `TestConsoleShellRC` (`pwd` prints
+`/private/var/…` for `/var/…`; the test now accepts the resolved path). Green on all three
+since `98076d3`. **Look at `gh run list` after every push**; a red run is not reported
+anywhere else.
+
 ## How to check
 ```
 gh run list --repo larsborn/near --limit 5
