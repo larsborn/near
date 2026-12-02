@@ -155,9 +155,15 @@ func (a *App) leaveArchive(t *Tab) {
 	t.Zip = nil
 	dir, name := filepath.Split(z.archive)
 	t.Path = filepath.Clean(dir)
+	if !a.loadTab(t) {
+		// The directory was not read (Esc in the slow-directory box): the
+		// panel still lists the archive, so it stays in it. Left as a
+		// directory, "docs" in the archive passed for "docs" beside it.
+		t.Zip, t.Path = z, z.archive
+		return
+	}
 	t.Cursor, t.Top = 0, 0
 	t.Selected = map[string]bool{}
-	a.loadTab(t)
 	t.SetCursorOn(name)
 }
 

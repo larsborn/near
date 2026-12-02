@@ -1,93 +1,121 @@
-# Code review of 2026-12-02: bugs found, with suggested fixes
+# Code review of 2026-12-02: what is left
 
 ## What
-A second read-through of the whole of NEAR (all non-test `.go` files) plus a review of the
-three commits that fixed the first review's findings (`9196e17`, `1aaac0b`, `ec528b8`).
-Nothing here has been fixed. The four items still open from the first review are in
-`todo/code-review-findings-2026-11-28.md` and are not repeated.
+A second read-through of the whole of NEAR on 2026-12-02 found 36 numbered bugs and a list
+of smaller ones. The numbered ones are fixed, each with a regression test
+(`review2_*_test.go`), and so is what was left of the first review of 2026-11-28 (its todo
+file is deleted). The choices made are in `decisions/`:
+`a-read-only-file-is-not-saved-over`, `entries-that-would-collide-are-refused`,
+`no-recycle-bin-means-a-permanent-delete-that-asks`,
+`file-names-are-never-expanded-as-templates`,
+`console-view-lets-only-panel-free-actions-through`, `compare-by-content-ignores-times`,
+`index-cache-belongs-to-its-roots`.
 
-How each finding was established:
+Below is what was **not** done. Almost all of it was *reported* by a reviewer reading the
+code and never read back or reproduced, so each item needs checking before it is believed.
+Delete an item when it is fixed or shown to be wrong; delete the file when it is empty.
 
-- **confirmed** — a throwaway test reproduced it on Windows on 2026-12-02 (the tests were
-  deleted again; the observed result is quoted).
-- **read** — it follows from code that was read back after a reviewer reported it, but it
-  was not run (needs Linux, a race, a real terminal or a real Recycle Bin).
-- **reported** — a reviewer derived it from the code; nobody read it back. Check before
-  fixing.
+## Not verified on the platform it concerns
+- The Linux/macOS-only fixes were written on Windows and compile for linux, darwin and
+  freebsd; their tests (`review2_unix_test.go`: pipes not read, case-only rename clash,
+  `.trashinfo` path, umask of a copy, Find not following a link to its parent, and the
+  symlink test in `review2_fsops_test.go`, which is skipped on Windows without the
+  privilege) run only in CI. Look at the ubuntu and macos jobs of the commit that added
+  them.
+- `xdg-open` failing fast is now reported (`platform_other.go`, 400 ms wait) — untried.
+- macOS "Get Info" AppleScript escaping (`shellmenu_other.go`) — untried.
 
-Delete an item when it is fixed; delete the file when it is empty. Fixes that involve a
-choice (marked *decision*) need a `decisions/` record.
+## Still open: can lose or expose something
+- **Recycle Bin switched off, or an entry larger than the bin** (Windows, local disk):
+  F8 still deletes permanently and says "Moved to the Recycle Bin". Network and removable
+  drives are handled (`decisions/no-recycle-bin-means-a-permanent-delete-that-asks.md`,
+  which also says why `FOF_WANTNUKEWARNING` and `SHQueryRecycleBinW` were not used).
+- **cmd expands `%NAME%` inside quotes**, so a file called `%PATH%.txt` is not passed as
+  its name (`shQuote`, Windows). A name starting with `-` is taken as an option by the
+  program that gets it; quoting does not help, `./` in front would.
+- **A move to another volume loses the Windows hidden / read-only attributes** — `copyFile`
+  copies contents, mode and time only (`fsops.go`).
+- **Copying with "copy contents of symbolic links"** through a link that points at a
+  directory above itself recurses until the path is too long (`copyNode`, Deref).
+- **Extracting a zip on Windows**: an entry name with `:` writes an alternate data stream,
+  reserved names (`con`, `nul.txt`) and trailing dots are not refused, and a junction that
+  already exists inside the destination lets an entry be written outside it (`zip.go`
+  `extractPlan`, `underAnyRoot` is lexical).
+- **`.near-part-*` files** left by a NEAR that was killed in the middle of a copy are never
+  removed.
 
-## A. Losing or damaging files, or acting on the wrong thing
+## Still open: stuck or slow
+- **A watcher read loop that ends on an error says nothing** (`watch_windows.go`
+  `readLoop`): the index goes on saying "watching" for a root that is no longer watched.
+- **New directories are walked before their watch is added** (fsnotify backend,
+  `Index.apply`): files created in between are missed until the next rebuild. `watchN`
+  never goes down, so directory churn uses up `search_watch_max_dirs`.
+- **Long read locks stall the UI**: `rebuildFlat` and the gob encode in `saveCache` hold
+  the index's read lock for seconds on a large index; a watcher batch waiting for the
+  write lock then blocks the search dialog's `Count()`.
+- **Opening the folder or view history** stats every entry in the event loop; entries on a
+  share that is offline can take seconds each (`history.go`).
+- **A viewer line longer than one screen** cannot be scrolled within in wrap mode; `n`
+  lowercases the whole file twice; Right scrolls without end (`viewer.go`).
+- **The console keeps one unfinished line without limit** and appends to it rune by rune
+  (`console.go` `partial`); a program that writes megabytes without a line break is slow.
+- **Writing to a command's stdin** happens in the event loop and blocks once the pipe is
+  full and the command does not read (`sendStdin`).
+- **F3 on a zip entry** extracts the whole entry first, without progress or limit; all
+  archives share one temporary directory, so two entries of the same inner path from two
+  archives overwrite each other.
 
-12. **Leaving an archive or a search can leave the old listing under a new path** —
-    read in part. `leaveArchive` (`zip.go:153`) and `leaveFind` clear the mode and set
-    `t.Path` before `loadTab`; reported: when that read is abandoned with Esc in the
-    slow-directory box, the entries stay, and an action on `docs` then means the real
-    `<dir>\docs`. *Fix:* switch state only after the read succeeded, as `navigate` does.
+## Still open: wrong results
+- **Find file, text, ignoring case**: `bytes.ToLower` turns every invalid UTF-8 byte into
+  U+FFFD, so non-ASCII text is never found in Windows-1252 or binary files
+  (`findfile.go` `contains`).
+- **The editor writes a file with mixed line endings as all CRLF** (`crlf` is one flag).
+  *decision*: majority, or per line.
+- **Editor**: search offsets are taken from the original line and applied to the
+  lowercased one (wrong after İ, K, Å); the remembered column for Up/Down is a rune index,
+  not a screen column; combining marks are not drawn (`a.print` skips zero-width runes); a
+  tab misplaces the cursor in the Commands box (`textarea.go`).
+- **Search index**: a path term such as `c:/boot.ini` does not match entries directly in a
+  drive root (`c://` in `lowBuf`); a result event from a search dialog that was closed can
+  be taken by the next one opened.
+- **Slow directories**: a read that was abandoned still stores its listing when it
+  finishes and can replace a newer one (`slowdir.go` `put`); Alt+Left onto a directory
+  whose read is abandoned moves the history pointer anyway (`goBackForward`); the button
+  release swallowed by the slow-directory box leaves `lastButtons` set, so the next click
+  is ignored (`mouse.go`).
+- **Tab completion** does not understand a quoted path with spaces that is still being
+  typed (`complete.go` takes the token after the last space).
+- **Console**: selecting a row with wide characters copies the wrong span
+  (`console_select.go` counts cells as runes); `Console.scroll` is read without the lock;
+  `runShell` echoes the command line with control characters as they are.
+- **Windows shell integration**: the Menu-key poller also matches NEAR's parent processes
+  (`menukey_windows.go`); `comCall` passes stack addresses as `uintptr`
+  (`shellmenu_windows.go`); the `-open` helper calls ShellExecute without COM initialised;
+  `drives_windows.go` remembers "local" for a letter that is mapped to a share later.
+- **Linux desktop menu**: `.desktop` `Exec` lines are split on spaces
+  (`shellmenu_other.go`).
+- **Menus**: a menu item is not refused inside an archive (its `{path}` then names
+  something that does not exist); a list file (`!@!`) can be removed while a detached menu
+  command still reads it (`dropListFiles`); "Insert menu" with the hot key `--` makes a
+  separator and an orphan menu.
+- **Start and stop**: SIGTERM and SIGHUP are not handled on Unix (terminal left in raw
+  mode, up to a minute of history lost); when the terminal goes away `run` returns without
+  `index.Close()`; a session whose tabs partly no longer exist restores the wrong active
+  tab; `readClipboard` scans for the terminating NUL without a bound
+  (`clipboard_windows.go`).
+- **`decisions/copies-are-written-beside-the-destination.md`** says the rename fails where
+  truncating in place failed; on Windows it also fails where truncating worked — a
+  destination another program holds open without delete sharing. Needs a superseding note,
+  and perhaps the in-place fallback `writeFileSafely` has.
 
-## B. Crashes, hangs, stuck states
-
-21. **Find file with text opens anything** — reported (Linux/macOS). `matchContent`
-    (`findfile.go:555-586`) opens every non-directory: a named pipe blocks for ever, a
-    device is read endlessly, and Esc is only polled between files. Same gap as item 11 of
-    the first review, in another place. *Fix:* skip what is not a regular file; poll
-    inside a file.
-
-22. **The viewer is slow on very long lines** — confirmed, smaller than reported.
-    `wrapText` (`viewer.go:218`) calls `runewidth.Truncate` on the whole remainder each
-    row. Measured: one 100 KB line 16 ms, 300 KB 146 ms per wrap (quadratic, so about
-    1.6 s at 1 MB), and reported: a key press wraps about three times. *Fix:* measure only
-    a window of the line, and wrap only the rows shown.
-
-## C. The fixes of the first review that are incomplete
-
-27. **Smaller ones in the same commits** — read or reported. `copyFile` now does
-    `Chmod(perm|0o600)` on the temp file, which ignores the umask: a 0666 source becomes
-    0666 where it was 0644 (Linux). Overwriting a destination that is a symbolic link now
-    replaces the link instead of writing through it (not in the decision file).
-    `decisions/copies-are-written-beside-the-destination.md` says the rename fails where
-    truncating failed; on Windows it also fails where truncating worked (another program
-    has the file open without delete sharing). `renameMany`'s rollback ignores its own
-    errors. Closing the editor with Save, then "Save as UTF-8", saves but leaves the
-    editor open. `.near-part-*` files left by a killed NEAR are never cleaned up.
-
-## D. Wrong results
-
-34. **The index and its configuration** — reported, none read back. The cache does not
-    record `search_roots`/`search_exclude`, so changing them has no effect until Ctrl+R
-    when the journal catch-up succeeds; `syncDirs` looks directories up case-sensitively
-    while the journal returns the on-disk case, so a root typed in another case catches up
-    nothing and says it did; `skipPath` also tests the directories *above* a root, so a
-    root under an excluded name is built and then never updated; `addDirWatch` stops at
-    the first unreadable directory and leaves everything sorted after it unwatched
-    (Linux); the search dialog puts the cursor back on the first result whenever the index
-    count changes; `RebuildAsync` checks `Building()` before it is set; a watcher read
-    loop that ends on an error says nothing; `watchN` never goes down.
-
-## E. Smaller
-All reported, none read back unless said. `cd build && make` is taken whole as a path.
-In a zip tab `cd`, "go to" and Tab completion resolve against the archive file instead of
-`diskDir()`. Quit confirmed during a transfer does not stop a running command. `saveState`,
-`menus.toml` and `shortcuts.toml` are written in place (an empty `menus.toml` after a
-crash means no menus). The editor writes a file with mixed line endings as all CRLF and an
-empty file as "\n". Deleting a menu item that points at a menu with its own key deletes
-that menu. macOS "Get Info" escapes `"` but not `\` in the AppleScript. `ESC ( B` prints
-"B" in the console. `runShell` echoes the command line with control characters as they
-are. A move across volumes resets times when "Preserve timestamps" is off and drops the
-hidden/read-only attributes; with "copy contents of links" it drops dangling links.
-`isSubPath` is lexical (a link to the source passes, `..foo` does not). All archives share
-one temp directory, and F3 extracts the whole entry first. Find follows link loops.
-Tab completion does not understand quoted paths with spaces. Console selection counts
-cells as runes. A pasted tab misplaces the cursor in the Commands box.
-
-Checked and not reproduced: a plain Insert pasting into the command line.
-
-## Suggested order
-14, 15 and 16 first — one-line fixes for crashes anyone can hit. Then what loses data:
-1, 2, 3, 6, and 5 once tried on a share. Then 4 (the placeholder pass), 10 and 11, the
-three incomplete fixes (24–26), and 17–19.
+## Seen while testing, not understood
+- The Linux test binary, cross-compiled and run once on scavenger (`192.168.1.92`) on
+  2026-12-02, was killed with SIGKILL part of the way through, and
+  `TestSearchDialogExplainsItsState` failed before that (it drew "Loading the index…":
+  the test waits for `!Building()`, which is already true before the rebuild has started).
+  The same suite passes on the ubuntu CI runner. Not looked into further; the machine was
+  left alone. The scratch directory `/tmp/near-review` is still there.
 
 ## Acceptance
-Each item either fixed with a test that fails without the fix, or consciously declined with
-a `decisions/` record saying why.
+Each item either fixed with a test that fails without the fix, shown not to be a bug, or
+consciously declined with a `decisions/` record saying why.

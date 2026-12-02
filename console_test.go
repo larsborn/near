@@ -409,7 +409,13 @@ func TestConsoleShellRC(t *testing.T) {
 			t.Fatalf("%s: console = %q", sh, out)
 		}
 		// The rc file's cd must not move the command out of the panel directory.
-		if !strings.Contains(out, "\n"+a.tab().Path+"\n") && !strings.HasSuffix(out, "\n"+a.tab().Path) {
+		// pwd prints the directory with links resolved (macOS keeps its
+		// temporary directories behind one: /var is /private/var).
+		ran := false
+		for _, want := range []string{a.tab().Path, resolved(a.tab().Path)} {
+			ran = ran || strings.Contains(out, "\n"+want+"\n") || strings.HasSuffix(out, "\n"+want)
+		}
+		if !ran {
 			t.Fatalf("%s: command did not run in the panel directory: %q", sh, out)
 		}
 	}
@@ -421,4 +427,12 @@ func TestConsoleShellRC(t *testing.T) {
 	if !strings.Contains(a.console.Text(), "\nstill runs") {
 		t.Fatalf("console = %q", a.console.Text())
 	}
+}
+
+// resolved is p with symbolic links followed, or p itself.
+func resolved(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return p
 }

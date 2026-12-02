@@ -46,7 +46,7 @@ func (a *App) saveShortcuts() error {
 	if err := os.MkdirAll(a.cfg.dir, 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(a.shortcutsFile(), buf.Bytes(), 0o644)
+	return writeFileSafely(a.shortcutsFile(), buf.Bytes())
 }
 
 // shortcutLabel names a shortcut after its directory; a drive or file

@@ -43,7 +43,7 @@ func openShellMenu(dir string, names []string) (*desktopMenu, error) {
 			{text: "Reveal in Finder", hotkey: 'R', run: detach("open", "-R", first)},
 			{text: "Quick Look", hotkey: 'Q', run: detach("qlmanage", append([]string{"-p"}, paths...)...)},
 			{text: "Get Info in Finder", hotkey: 'I', run: func() error {
-				script := `tell application "Finder" to open information window of (POSIX file "` + strings.ReplaceAll(first, `"`, `\"`) + `" as alias)`
+				script := `tell application "Finder" to open information window of (POSIX file "` + appleScriptString(first) + `" as alias)`
 				return detach("osascript", "-e", script)()
 			}},
 		}
@@ -200,4 +200,11 @@ func readDesktopFile(path, mt string) (desktopApp, bool) {
 		return desktopApp{}, false
 	}
 	return app, true
+}
+
+// appleScriptString escapes s for use between double quotes in AppleScript.
+// The backslash comes first: escaping only the quote let a name ending in a
+// backslash close the string and continue as script.
+func appleScriptString(s string) string {
+	return strings.NewReplacer(`\`, `\`, `"`, `\"`).Replace(s)
 }

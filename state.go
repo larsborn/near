@@ -43,5 +43,8 @@ func saveState(dir string, st *State) error {
 		return err
 	}
 	_ = os.MkdirAll(dir, 0o755)
-	return os.WriteFile(statePath(dir), data, 0o644)
+	// Written after every command and once a minute: by temporary file and
+	// rename, so that being killed in the middle leaves the old session and
+	// not half a file, which is read as none.
+	return writeFileSafely(statePath(dir), data)
 }

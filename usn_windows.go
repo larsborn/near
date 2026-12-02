@@ -182,6 +182,28 @@ func resolveFileID(vol windows.Handle, frn uint64) string {
 	}
 	h := windows.Handle(r)
 	defer windows.CloseHandle(h)
+	return finalPathOf(h)
+}
+
+// finalPath returns the path the system itself gives for p — long names for
+// short ones (RUNNER~1), the letters in the case they have on disk, the
+// target of a link — or "" when p cannot be opened. The change journal
+// names directories this way, whatever a root was typed as.
+func finalPath(p string) string {
+	w, err := windows.UTF16PtrFromString(p)
+	if err != nil {
+		return ""
+	}
+	h, err := windows.CreateFile(w, 0, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return ""
+	}
+	defer windows.CloseHandle(h)
+	return finalPathOf(h)
+}
+
+func finalPathOf(h windows.Handle) string {
 	buf := make([]uint16, 1024)
 	n, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), 0)
 	if err != nil || n == 0 {

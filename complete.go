@@ -23,8 +23,8 @@ func (a *App) completeCmd() {
 		a.tabPending = ""
 	case 1:
 		c := cands[0].text
-		if quoted || strings.ContainsAny(c, " \t") {
-			c = `"` + c + `"`
+		if quoted || needsQuoting(c) {
+			c = shQuote(c) // as Ctrl+Enter quotes a name
 		}
 		a.cmd.Set(text[:start] + c)
 		a.tabPending = ""

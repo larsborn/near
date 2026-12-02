@@ -13,6 +13,9 @@ type journalPos struct {
 
 func journalsSupported() bool { return false }
 
+// finalPath is the system's own spelling of a path; only the journal needs it.
+func finalPath(p string) string { return "" }
+
 func journalVolume(root string) string { return "" }
 
 func journalPositions(roots []string) map[string]journalPos { return nil }

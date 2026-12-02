@@ -635,9 +635,27 @@ func (ix *Index) syncDirs(dirs []string) int {
 	ix.mu.RLock()
 	roots := append([]string{}, ix.roots...)
 	ix.mu.RUnlock()
+	final := make([]string, len(roots))
+	for i, r := range roots {
+		final[i] = finalPath(r)
+	}
 	changed := 0
 	for _, dir := range dirs {
 		root, spelled := rootOf(filepath.Clean(dir), roots)
+		if root == "" {
+			// Under the system's own spelling of a root, then: a short
+			// name written out, or a link followed.
+			for i, f := range final {
+				if f == "" {
+					continue
+				}
+				if fr, fs := rootOf(filepath.Clean(dir), []string{f}); fr != "" {
+					root = filepath.Clean(roots[i])
+					spelled = root + fs[len(fr):]
+					break
+				}
+			}
+		}
 		if root == "" || ix.exclude.skipPath(spelled, root) {
 			continue
 		}

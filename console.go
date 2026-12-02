@@ -181,7 +181,9 @@ func (c *Console) escapeLocked() {
 			c.esc = nil
 		}
 	default: // two-byte escapes such as ESC = or ESC >
-		if len(e) >= 2 {
+		// Bytes 0x20-0x2f announce one more: ESC ( B selects a character
+		// set, and taken as two bytes it left a "B" in the output.
+		if len(e) >= 2 && (e[len(e)-1] < 0x20 || e[len(e)-1] > 0x2f || len(e) > 8) {
 			c.esc = nil
 		}
 	}

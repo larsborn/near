@@ -4,9 +4,11 @@ package main
 
 import (
 	"bufio"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
@@ -83,9 +85,24 @@ func osOpenDirect(path string) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	go func() { _ = cmd.Wait() }()
+	// The opener returns at once when it has nothing to open the file
+	// with; that is worth a moment's wait, so that "Opened x" is not said
+	// of a file nothing happened to. One that is still running after that
+	// moment has found a program.
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			return fmt.Errorf("%s: %v", filepath.Base(cmd.Path), err)
+		}
+	case <-time.After(openWait):
+	}
 	return nil
 }
+
+// openWait is how long the opener is given to fail.
+const openWait = 400 * time.Millisecond
 
 func defaultShell() string {
 	if s := os.Getenv("SHELL"); s != "" {

@@ -64,6 +64,7 @@ type App struct {
 	spinner          int
 	transfers        *transferQueue  // copies and moves, run one after another
 	slowBoxShown     bool            // the slow directory box was drawn (tests)
+	clipTarget       *LineEdit       // the input box waiting for the terminal's clipboard answer
 	lastApply        string          // last Apply command template
 	cmdQueue         []queuedCommand // console commands waiting to run one after another
 	panelRect        [2]rect         // where the panels were drawn, for the mouse
@@ -401,11 +402,20 @@ func (a *App) dispatch(ev tcell.Event) {
 			a.stopCommand()
 		}
 	case *tcell.EventClipboard:
-		if len(a.dialogs) > 0 {
+		target := a.clipTarget
+		a.clipTarget = nil
+		switch {
+		case len(ev.Data()) == 0:
+		case target != nil:
+			// The input box that asked for it: before, the answer reached
+			// only the editor and the command line, and a paste into any
+			// dialog did nothing where the clipboard comes by the terminal.
+			target.insert(firstLine(string(ev.Data())))
+		case len(a.dialogs) > 0:
 			if e, ok := a.top().(*Editor); ok {
 				e.pasteText(string(ev.Data()))
 			}
-		} else if len(ev.Data()) > 0 {
+		default:
 			a.cmd.insert(firstLine(string(ev.Data())))
 		}
 	case *EventConsole:
@@ -612,19 +622,21 @@ func (a *App) other() *Tab   { return a.panels[1-a.active].Tab() }
 
 // loadTab re-reads a tab's directory with the slow-read box; giving up
 // keeps the previous listing.
-func (a *App) loadTab(t *Tab) { a.readTab(t, true) }
+func (a *App) loadTab(t *Tab) bool { return a.readTab(t, true) }
 
 // reloadTab re-reads from the disk, past any cached listing.
 func (a *App) reloadTab(t *Tab) { a.readTab(t, false) }
 
-func (a *App) readTab(t *Tab, cached bool) {
+// readTab fills the tab with its listing. It reports false when the read
+// was abandoned and the tab still shows what it showed before.
+func (a *App) readTab(t *Tab, cached bool) bool {
 	if t.Zip != nil {
 		a.applyZip(t)
-		return
+		return true
 	}
 	if t.Find != nil {
 		a.applyFind(t)
-		return
+		return true
 	}
 	var (
 		entries  []Entry
@@ -639,13 +651,14 @@ func (a *App) readTab(t *Tab, cached bool) {
 	}
 	if errors.Is(err, errDirCancelled) {
 		a.setStatus("Directory read abandoned; showing the previous listing")
-		return
+		return false
 	}
 	t.Apply(entries, notes, err)
 	t.CachedAt = cachedAt
 	if t.Err != nil {
 		a.setErr(t.Err)
 	}
+	return true
 }
 
 // reloadAll re-reads both panels from the disk. Everything that changes a

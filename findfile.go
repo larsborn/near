@@ -342,6 +342,9 @@ func (a *App) runFind(t *Tab, spec findSpec) {
 	}
 	var results []Entry
 	stopped := false
+	m.poll = func(path string) bool {
+		return a.progress("Find file", fmt.Sprintf("%d found  %s", len(results), path), -1, -1)
+	}
 	for _, s := range starts {
 		if !findWalk(s, root, recurse, spec, m, func(dir string, e *Entry) bool {
 			if e != nil {
@@ -386,10 +389,17 @@ func (a *App) applyFind(t *Tab) {
 
 // leaveFind returns a results tab to the plain listing of its directory.
 func (a *App) leaveFind(t *Tab) {
+	find := t.Find
 	t.Find = nil
+	if !a.loadTab(t) {
+		// The directory was not read (Esc in the slow-directory box): the
+		// results are still what the panel shows, so it stays a results
+		// panel. Otherwise its entries would be taken for the directory's.
+		t.Find = find
+		return
+	}
 	t.Cursor, t.Top = 0, 0
 	t.Selected = map[string]bool{}
-	a.loadTab(t)
 }
 
 // findWalk lists dir and its subdirectories (when recurse), reporting every
@@ -428,9 +438,20 @@ func findWalk(dir, root string, recurse bool, spec findSpec, m *findMatcher, vis
 		}
 		e.IsDir = isDir
 		// Folders are results only when no content is asked for, as in FAR.
-		if m.matchName(name, rel) && (!isDir || spec.Folders && m.needle == nil) && (isDir || m.matchContent(full)) {
-			if !visit(dir, &e) {
-				return false
+		matched := m.matchName(name, rel) && (!isDir || spec.Folders && m.needle == nil) && (isDir || m.matchContent(full))
+		if m.stopped {
+			return false
+		}
+		if matched && !visit(dir, &e) {
+			return false
+		}
+		// A link to a directory this one lies in leads back here: followed,
+		// everything below was found again and again, forty levels deep.
+		if isDir && e.IsLink && spec.Links {
+			if target, lerr := filepath.EvalSymlinks(full); lerr == nil {
+				if here, herr := filepath.EvalSymlinks(dir); herr == nil && isSubPath(target, here) {
+					continue
+				}
 			}
 		}
 		if isDir && recurse && (!e.IsLink || spec.Links) {
@@ -478,6 +499,11 @@ func splitMasks(s string) []string {
 }
 
 type findMatcher struct {
+	// poll is asked now and then while a large file is read; false stops
+	// the search, and stopped records that it did.
+	poll    func(path string) bool
+	stopped bool
+
 	masks     []string // lowercased on case-folding platforms
 	needle    []byte   // content to find, lowercased unless case sensitive
 	spec      findSpec
@@ -553,11 +579,17 @@ func (m *findMatcher) matchContent(path string) bool {
 }
 
 func (m *findMatcher) contains(path string) bool {
+	// A named pipe waits for a writer for ever when opened, and a device
+	// has no end: only files are read.
+	if st, err := os.Stat(path); err != nil || isSpecial(st.Mode()) {
+		return false
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return false
 	}
 	defer f.Close()
+	chunks := 0
 	keep := len(m.needle) - 1
 	if m.spec.WholeWords {
 		keep++ // one more byte so the boundary after a match is visible
@@ -576,6 +608,11 @@ func (m *findMatcher) contains(path string) bool {
 			}
 		}
 		if err != nil {
+			return false
+		}
+		// Esc is also looked for inside a file, every few megabytes.
+		if chunks++; chunks%8 == 0 && m.poll != nil && !m.poll(path) {
+			m.stopped = true
 			return false
 		}
 		if len(buf) > keep {

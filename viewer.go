@@ -141,12 +141,45 @@ func (v *Viewer) maxTop(a *App) int {
 	}
 	used := 0
 	for i := len(v.Lines) - 1; i >= 0; i-- {
-		used += len(wrapText(strings.ReplaceAll(v.Lines[i], "\t", "    "), a.w, v.WordWrap))
+		used += v.wrapRows(a, i, rows)
 		if used >= rows {
 			return i
 		}
 	}
 	return 0
+}
+
+// wrapRows is how many screen rows line i takes when wrapped, counted no
+// further than limit.
+func (v *Viewer) wrapRows(a *App, i, limit int) int {
+	return len(wrapTextN(strings.ReplaceAll(v.Lines[i], "\t", "    "), a.w, v.WordWrap, limit))
+}
+
+// page returns the top line one screen further down (dir > 0) or up. With
+// wrapping a screen holds fewer lines than it has rows, so it moves by the
+// lines that were shown in full; moving by the row count skipped the rest.
+func (v *Viewer) page(a *App, dir int) int {
+	rows := v.rows(a)
+	if !v.Wrap {
+		return v.Top + dir*rows
+	}
+	used, i := 0, v.Top
+	for used < rows {
+		next := i
+		if dir < 0 {
+			next = i - 1
+		}
+		if next < 0 || next >= len(v.Lines) {
+			break
+		}
+		n := v.wrapRows(a, next, rows+1)
+		if used > 0 && used+n > rows {
+			break // shown only in part: it starts the next screen
+		}
+		used += n
+		i += dir
+	}
+	return i
 }
 
 func (v *Viewer) find(a *App, from int) {
@@ -174,7 +207,6 @@ func (v *Viewer) find(a *App, from int) {
 }
 
 func (v *Viewer) HandleKey(a *App, ev *tcell.EventKey) {
-	rows := v.rows(a)
 	maxTop := v.maxTop(a)
 	switch keyName(ev) {
 	case "Esc", "F3", "F10", "q", "Q":
@@ -182,11 +214,13 @@ func (v *Viewer) HandleKey(a *App, ev *tcell.EventKey) {
 	case "Up":
 		v.Top = clampInt(v.Top-1, 0, maxTop)
 	case "Down":
-		v.Top = clampInt(v.Top+1, 0, maxTop)
+		// A search can put a line near the end at the top, beyond the last
+		// full screen; going down from there must not scroll back up.
+		v.Top = clampInt(v.Top+1, 0, maxInt(maxTop, v.Top))
 	case "PgUp", "Backspace":
-		v.Top = clampInt(v.Top-rows, 0, maxTop)
+		v.Top = clampInt(v.page(a, -1), 0, maxTop)
 	case "PgDn", "Space":
-		v.Top = clampInt(v.Top+rows, 0, maxTop)
+		v.Top = clampInt(v.page(a, 1), 0, maxInt(maxTop, v.Top))
 	case "Home", "Ctrl+Home":
 		v.Top = 0
 	case "End", "Ctrl+End":
@@ -216,12 +250,29 @@ func (v *Viewer) HandleKey(a *App, ev *tcell.EventKey) {
 // wrapText splits a line into rows of at most w cells; with words set it
 // breaks after the last space that fits.
 func wrapText(line string, w int, words bool) []string {
+	return wrapTextN(line, w, words, 0)
+}
+
+// wrapTextN is wrapText that stops after limit rows (0: no limit), for
+// callers that only need what fits on the screen.
+func wrapTextN(line string, w int, words bool, limit int) []string {
 	if line == "" {
 		return []string{""} // an empty line is still a line
 	}
 	var out []string
-	for line != "" {
-		part := runewidth.Truncate(line, w, "")
+	for line != "" && (limit <= 0 || len(out) < limit) {
+		// Only the start of the line is measured. Truncate measures all of
+		// what it is given first, which for a line of a megabyte, row
+		// after row, came to seconds per key press. A cell holds at most
+		// four bytes, combining marks aside.
+		head := line
+		if max := 4*w + 64; len(head) > max {
+			for max > 0 && !utf8.RuneStart(head[max]) {
+				max--
+			}
+			head = head[:max]
+		}
+		part := runewidth.Truncate(head, w, "")
 		if part == "" {
 			break
 		}
@@ -271,7 +322,7 @@ func (v *Viewer) Draw(a *App) {
 	for idx := v.Top; idx < len(v.Lines) && y <= rows; idx++ {
 		line := strings.ReplaceAll(v.Lines[idx], "\t", "    ")
 		if v.Wrap {
-			for _, part := range wrapText(line, a.w, v.WordWrap) {
+			for _, part := range wrapTextN(line, a.w, v.WordWrap, rows) {
 				if y > rows {
 					break
 				}

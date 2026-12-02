@@ -50,7 +50,9 @@ func (a *App) saveMenus() error {
 	if err := os.MkdirAll(a.cfg.dir, 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(a.menusFile(), buf.Bytes(), 0o644)
+	// By temporary file and rename: cut short, a write in place left an
+	// empty menus.toml, which is read as "no menus at all".
+	return writeFileSafely(a.menusFile(), buf.Bytes())
 }
 
 // Menus are referred to by name throughout: a.cfg.Menus is a slice that
@@ -183,7 +185,9 @@ func (a *App) deleteMenuItem(name string, back func(), idx int) {
 		left := len(m.Items)
 		if it.Submenu != "" && !a.menuReferenced(it.Submenu) {
 			for i := range a.cfg.Menus {
-				if strings.EqualFold(a.cfg.Menus[i].Name, it.Submenu) {
+				// A menu with a key of its own is not only this item's
+				// submenu: it stays, and so does its key.
+				if strings.EqualFold(a.cfg.Menus[i].Name, it.Submenu) && a.cfg.Menus[i].Key == "" {
 					a.cfg.Menus = append(a.cfg.Menus[:i], a.cfg.Menus[i+1:]...)
 					break
 				}

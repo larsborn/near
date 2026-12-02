@@ -327,6 +327,9 @@ func (e *LineEdit) HandleKey(ev *tcell.EventKey, a *App) bool {
 		if s := a.pasteText(); s != "" {
 			e.insert(firstLine(s))
 		} else {
+			// The terminal is asked and answers with an event; it is for
+			// this box, whichever dialog the box is in.
+			a.clipTarget = e
 			a.screen.GetClipboard()
 		}
 	default:

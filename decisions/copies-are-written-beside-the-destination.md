@@ -24,7 +24,7 @@ operation that asks "Overwrite?" first, losing both versions is the worst possib
   contents, and on Windows its ACLs and alternate data streams are those of a new file.
 - A `.near-part-*` file is briefly visible in the panel and to the index while a copy runs.
   One that is found lying around is the remains of a copy that was killed — NEAR quitting
-  mid-transfer, see `todo/code-review-findings-2026-11-28.md` item 10 — and can be deleted.
+  mid-transfer, see the code review of 2026-11-28, item 10 (fixed since) — and can be deleted.
 - The rename fails where truncating in place also failed (a read-only or locked destination
   on Windows); the error is reported and the partial file removed.
 

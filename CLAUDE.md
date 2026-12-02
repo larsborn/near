@@ -98,6 +98,10 @@ the first version. `menus.toml` in the same directory holds menus edited inside 
    (`+ - * Space`).
 5. Otherwise `keymap[keyName(ev)]` → `doAction(name)`.
 
+In the console view (`hideAll`) an action that works on a panel's entries is dropped before
+step 3 (`panelOnly` in `keys.go`; a new such action has to be added there), so nothing
+reaches panels that are not on screen.
+
 **Dialogs** are anything drawn over the panels: `Dialog` interface = `HandleKey(a, ev)` +
 `Draw(a)`. Input, confirm, list (menus/histories), text (notes), mass rename, search, viewer,
 diff viewer and the editor are all dialogs on one stack. Callbacks run after `a.pop()`, so a
@@ -126,6 +130,11 @@ Menus edited inside NEAR (`usermenu.go`: Ins/Del/F4/Alt+F4/Ctrl+Up/Down in a men
 "Edit user menu" dialog with a `TextArea` for the command lines) are written to `menus.toml` in
 the config dir; `loadConfig` prefers that file over the `[[menus]]` of config.toml. Menu commands
 and Apply command share `expandApply` (FAR's `!` symbols, inserted unquoted) and `askPrompts`.
+A template is expanded in **one pass** (`expandTemplate`: FAR symbols and `{file}`-style
+placeholders in one `strings.Replacer`), and text typed on the command line has its
+placeholders expanded **outside quotes only** (`expandFor`) — a file name must never be read
+as a template; `insertIntoCmd` quotes by allow-list (`needsQuoting`)
+(`decisions/file-names-are-never-expanded-as-templates.md`).
 
 **Panels and drawing** (`model.go`, `draw.go`). `Panel` holds `Tab`s; a `Tab` is a directory
 listing with cursor, selection map, sort, per-directory notes and a cursor-position memory.
@@ -165,10 +174,20 @@ Files are copied in `copyChunk` blocks so cancellation is checked mid-file.
 cancelled overwrite keeps the old file; `moveTree` merges directory onto directory and never
 clears a destination first; `renameMany` undoes a batch that fails
 (`decisions/copies-are-written-beside-the-destination.md`, `move-overwrite-merges-directories.md`).
+Entries that would land on each other are refused before anything runs (same-named search
+results, `decisions/entries-that-would-collide-are-refused.md`); `mergeMove` reports
+`errStayed` when "Only newer" left files behind, which is not a failure. Notes are written
+only after `readNotes` succeeded — `loadNotes` (for display) hides errors, and saving the
+empty map it then returns deletes the notes file. `trashAvailable` decides whether F8 can
+use the Recycle Bin at all.
 Paths from a listing go through `absPath` (no expansion), typed ones through `userPath`
 (`decisions/typed-paths-expand-listed-paths-do-not.md`). "Only newer" is `copyFlags.OnlyNewer`,
 asked per file by `copyFlags.replaces` — never once per directory. Extracting from a zip
 (`extractTo` → `extractPlan`) goes through the same "Destination exists" box and policy.
+An event that says something has *finished* (`EventCommandDone`, `EventTransferDone`,
+`EventIndexDone`, `EventSearchResult`) is posted with `postSurely`, which waits for room when
+tcell's queue is full; plain `PostEvent` drops it, and NEAR then waits for ever. Progress
+events may be dropped.
 **Other long operations** (delete, content compare) still run synchronously in the event loop
 and call `a.progress(title, item, -1, -1)`, which redraws and returns false if Esc is queued.
 That poll (`escPending`, also used by the slow-directory box) drops keys but keeps every
@@ -215,7 +234,9 @@ is a native recursive `ReadDirectoryChangesW` (one handle per root); `watch.go` 
 with one watch per directory, capped by `search_watch_max_dirs`. Events are batched, a create is
 applied as remove+add (idempotent), overflow triggers a rebuild. On Windows the tests exercise
 both backends (`TestWatcherNative`, `TestWatcherPortable`); the fsnotify path is what Linux runs.
-Cache is a gob of the map in the config dir; an old-format cache is rejected and rebuilt.
+Cache is a gob of the map in the config dir; an old-format cache is rejected and rebuilt,
+and so is one built for other `search_roots`/`search_exclude`
+(`decisions/index-cache-belongs-to-its-roots.md`).
 `saveCache` moves those positions to "now" only while `journalsLive` — a working watcher has
 applied everything since they were taken; after `Build` they stay at the pre-walk marks until
 the `CatchUp` that follows (`decisions/journal-positions-move-only-under-a-watcher.md`).
