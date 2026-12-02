@@ -41,6 +41,18 @@ const (
 	fofWantNukeWarning = 0x4000
 )
 
+// trashAvailable reports whether deleting in dir can go to the Recycle
+// Bin. Network drives have none and removable ones usually not; asked to
+// recycle there, the shell deletes permanently instead. (A local disk whose
+// bin is switched off, or an entry larger than the bin, is not seen here.)
+var trashAvailable = func(dir string) bool {
+	if isNetworkPath(dir) {
+		return false
+	}
+	root, err := windows.UTF16PtrFromString(filepath.VolumeName(dir) + `\`)
+	return err != nil || windows.GetDriveType(root) != windows.DRIVE_REMOVABLE
+}
+
 // trashPaths moves the given absolute paths to the Recycle Bin.
 func trashPaths(paths []string) error {
 	if len(paths) == 0 {

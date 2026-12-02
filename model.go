@@ -221,6 +221,13 @@ func (t *Tab) SelectRange(to int) {
 
 // Targets returns the selected entries, or the current one if nothing is
 // selected. The ".." entry is never a target.
+// where returns the directory an entry of the tab is in and its name
+// there. They are the tab's path and the entry's name, except for search
+// results, which are named by their path below the tab's.
+func (t *Tab) where(entry string) (dir, name string) {
+	return filepath.Join(t.Path, filepath.Dir(entry)), filepath.Base(entry)
+}
+
 func (t *Tab) Targets() []Entry {
 	var out []Entry
 	if len(t.Selected) > 0 {

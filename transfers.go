@@ -296,15 +296,25 @@ func (q *transferQueue) run(t *transfer) {
 		} else {
 			err = copyTree(j.src, j.dst, flags, pf)
 		}
+		// "Only newer" left files in a directory that was otherwise moved:
+		// that is what was asked for. The directory and its note stay.
+		stayed := errors.Is(err, errStayed)
+		if stayed {
+			err = nil
+		}
 		if err != nil {
 			break
 		}
 		dstDir, dstName := filepath.Split(j.dst)
 		dstDir = filepath.Clean(dstDir)
-		if t.move {
-			moveNote(t.srcDir, j.name, dstDir, dstName, t.notes)
+		srcDir, srcName := filepath.Split(j.src)
+		srcDir = filepath.Clean(srcDir)
+		if stayed {
+			copyNote(srcDir, srcName, dstDir, dstName, t.notes)
+		} else if t.move {
+			moveNote(srcDir, srcName, dstDir, dstName, t.notes)
 		} else {
-			copyNote(t.srcDir, j.name, dstDir, dstName, t.notes)
+			copyNote(srcDir, srcName, dstDir, dstName, t.notes)
 		}
 		t.mu.Lock()
 		if st, serr := os.Lstat(j.dst); serr == nil && st.Mode().IsRegular() {

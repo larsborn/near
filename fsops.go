@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -29,7 +31,35 @@ func isSubPath(parent, child string) bool {
 	if err != nil {
 		return false
 	}
-	return rel == "." || (!strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel))
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false // "..foo" is a name like any other
+	}
+	return !filepath.IsAbs(rel)
+}
+
+// insideItself reports whether dst lies in the directory src, also when it
+// is reached through a link: "into L", L pointing at src, never ends.
+func insideItself(src, dst string) bool {
+	if isSubPath(src, dst) {
+		return true
+	}
+	rs, err := filepath.EvalSymlinks(src)
+	if err != nil {
+		return false
+	}
+	// dst need not exist yet; resolve the part of it that does.
+	rest := ""
+	for d := dst; ; {
+		if rd, err := filepath.EvalSymlinks(d); err == nil {
+			return isSubPath(rs, filepath.Join(rd, rest))
+		}
+		parent := filepath.Dir(d)
+		if parent == d {
+			return false
+		}
+		rest = filepath.Join(filepath.Base(d), rest)
+		d = parent
+	}
 }
 
 // copyFlags tune copyTree: Deref copies what symbolic links point to,
@@ -63,7 +93,7 @@ func copyTree(src, dst string, flags copyFlags, progress progressFn) error {
 			return err
 		}
 	}
-	if info.IsDir() && isSubPath(src, dst) {
+	if info.IsDir() && insideItself(src, dst) {
 		return fmt.Errorf("cannot copy %s into itself", filepath.Base(src))
 	}
 	return copyNode(src, dst, info, flags, progress)
@@ -86,15 +116,26 @@ func copyNode(src, dst string, info os.FileInfo, flags copyFlags, progress progr
 		if err != nil {
 			return err
 		}
-		if _, err := os.Lstat(dst); err == nil {
+		if di, err := os.Lstat(dst); err == nil {
 			if !flags.replaces(src, dst) {
 				return nil
 			}
-			if err := os.RemoveAll(dst); err != nil {
-				return err
+			if di.IsDir() {
+				return fmt.Errorf("%s: a link cannot replace a directory", filepath.Base(dst))
 			}
 		}
-		return os.Symlink(target, dst)
+		// The link is made beside the destination and takes its name only
+		// once it exists: removing what is there first lost it whenever
+		// the link could not be made (Windows without the privilege).
+		part := filepath.Join(filepath.Dir(dst), partName())
+		if err := os.Symlink(target, part); err != nil {
+			return err
+		}
+		if err := os.Rename(part, dst); err != nil {
+			os.Remove(part)
+			return err
+		}
+		return nil
 	case info.IsDir():
 		if err := os.MkdirAll(dst, info.Mode().Perm()|0o700); err != nil {
 			return err
@@ -117,11 +158,23 @@ func copyNode(src, dst string, info os.FileInfo, flags copyFlags, progress progr
 		}
 		return nil
 	default:
+		if isSpecial(info.Mode()) {
+			// Opening a named pipe waits for someone to write to it, for
+			// ever; a device has no end.
+			return fmt.Errorf("%s is a pipe, socket or device and cannot be copied", filepath.Base(src))
+		}
 		if _, err := os.Lstat(dst); err == nil && !flags.replaces(src, dst) {
 			return nil
 		}
 		return copyFile(src, dst, info, flags.KeepTimes, progress)
 	}
+}
+
+// isSpecial reports whether a file is one that must not be read like a
+// file: a named pipe, a socket or a device. (Not "everything that is not
+// regular": on Windows that would include files kept in the cloud.)
+func isSpecial(m os.FileMode) bool {
+	return m&(os.ModeNamedPipe|os.ModeSocket|os.ModeDevice|os.ModeCharDevice) != 0
 }
 
 // copyPartPrefix marks the file a copy is written to until it is complete.
@@ -142,7 +195,7 @@ func copyFile(src, dst string, info os.FileInfo, keepTimes bool, progress progre
 		return err
 	}
 	defer in.Close()
-	out, err := os.CreateTemp(filepath.Dir(dst), copyPartPrefix+"*")
+	out, err := createPart(filepath.Dir(dst), info.Mode().Perm()|0o600)
 	if err != nil {
 		return err
 	}
@@ -180,9 +233,7 @@ func copyFile(src, dst string, info os.FileInfo, keepTimes bool, progress progre
 		os.Remove(part)
 		return err
 	}
-	// CreateTemp makes the file private; give it the mode a plain create
-	// would have, then the source's time, then the real name.
-	_ = os.Chmod(part, info.Mode().Perm()|0o600)
+	// The source's time, then the real name.
 	if keepTimes {
 		_ = os.Chtimes(part, info.ModTime(), info.ModTime())
 	}
@@ -200,12 +251,20 @@ func moveTree(src, dst string, flags copyFlags, progress progressFn) error {
 		return errCancelled
 	}
 	if di, err := os.Lstat(dst); err == nil {
+		// The entry itself under another spelling — "foo.txt" to "FOO.TXT"
+		// where case does not count — is a plain rename, whatever the
+		// policy: nothing is in the way but the entry.
+		if sameEntry(src, dst) {
+			return os.Rename(src, dst)
+		}
+		// A link moved onto what it points to would replace the file by a
+		// link to itself.
+		if sameFile(src, dst) {
+			return fmt.Errorf("%s is a link to %s", filepath.Base(src), filepath.Base(dst))
+		}
 		exists := fmt.Errorf("%s %w", filepath.Base(dst), errDstExists)
 		if !flags.Overwrite && !flags.OnlyNewer {
 			return exists
-		}
-		if sameFile(src, dst) {
-			return os.Rename(src, dst)
 		}
 		// Overwriting never means clearing the destination first. Two
 		// directories are merged, as a copy merges them and as FAR does:
@@ -227,12 +286,21 @@ func moveTree(src, dst string, flags copyFlags, progress progressFn) error {
 	if err := os.Rename(src, dst); err == nil {
 		return nil
 	}
-	flags.Overwrite = true
+	// Another volume: copy, then remove. The copy stands in for a rename,
+	// so it keeps what a rename keeps — times, links as links — whatever
+	// the dialog says about copies. Following links here dropped the
+	// dangling ones, which the removal then deleted.
+	flags.Overwrite, flags.KeepTimes, flags.Deref = true, true, false
 	if err := copyTree(src, dst, flags, progress); err != nil {
 		return err
 	}
 	return os.RemoveAll(src)
 }
+
+// errStayed is what a merging move reports when it moved what it was to
+// move and files remain in the source because the destination's are not
+// older. It is not a failure, but the source must not be removed.
+var errStayed = errors.New("some files were not newer and stayed")
 
 // mergeMove moves the contents of directory src into the existing directory
 // dst, entry by entry, and removes src once it is empty. Entries that exist
@@ -247,14 +315,16 @@ func mergeMove(src, dst string, flags copyFlags, progress progressFn) error {
 	for _, de := range des {
 		err := moveTree(filepath.Join(src, de.Name()), filepath.Join(dst, de.Name()), flags, progress)
 		switch {
-		case errors.Is(err, errDstExists):
-			stayed = true // not newer than what is there: it stays in the source
+		case errors.Is(err, errDstExists), errors.Is(err, errStayed):
+			// Not newer than what is there, here or further down: it
+			// stays in the source, and so does every directory above it.
+			stayed = true
 		case err != nil:
 			return err
 		}
 	}
 	if stayed {
-		return nil // the source still holds what was not moved
+		return errStayed // the source still holds what was not moved
 	}
 	return os.Remove(src)
 }
@@ -267,6 +337,31 @@ func newerThan(src, dst string) bool {
 	}
 	ss, err := os.Stat(src)
 	return err == nil && ss.ModTime().After(ds.ModTime())
+}
+
+// sameEntry reports whether a and b name one directory entry: unlike
+// sameFile it does not follow links, so a link and its target differ.
+func sameEntry(a, b string) bool {
+	ia, err1 := os.Lstat(a)
+	ib, err2 := os.Lstat(b)
+	return err1 == nil && err2 == nil && os.SameFile(ia, ib)
+}
+
+// partName returns a name for a file that is still being written.
+func partName() string {
+	return copyPartPrefix + strconv.FormatUint(rand.Uint64(), 36)
+}
+
+// createPart creates a new file in dir for a copy in progress. The mode
+// goes through the process's umask like any created file's: setting it
+// afterwards made every copy of a world-writable file world-writable.
+func createPart(dir string, perm os.FileMode) (*os.File, error) {
+	for {
+		f, err := os.OpenFile(filepath.Join(dir, partName()), os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+		if !os.IsExist(err) {
+			return f, err
+		}
+	}
 }
 
 func sameFile(a, b string) bool {
@@ -314,7 +409,6 @@ func uniqueTempName(dir, base string, i int) string {
 // renameMany applies a set of renames inside dir, using temporary names so
 // that swaps and chains (a->b, b->c) work. Notes follow the entries.
 func renameMany(dir string, pairs []renamePair, notesFile string) error {
-	notes := loadNotes(dir, notesFile)
 	var tmp []string
 	for i, p := range pairs {
 		if p.Old == p.New {
@@ -326,8 +420,12 @@ func renameMany(dir string, pairs []renamePair, notesFile string) error {
 			// Nothing has its new name yet: put back what was moved aside,
 			// so a rename that cannot happen changes nothing at all.
 			for j, moved := range tmp {
-				if moved != "" {
-					_ = os.Rename(filepath.Join(dir, moved), filepath.Join(dir, pairs[j].Old))
+				if moved == "" {
+					continue
+				}
+				if back := os.Rename(filepath.Join(dir, moved), filepath.Join(dir, pairs[j].Old)); back != nil {
+					// Say where it is rather than leave it to be found.
+					err = fmt.Errorf("%w; %s is now called %s", err, pairs[j].Old, moved)
 				}
 			}
 			return err
@@ -348,6 +446,7 @@ func renameMany(dir string, pairs []renamePair, notesFile string) error {
 		return fmt.Errorf("%s: %s; it is now called %s", pairs[i].Old, why, tmp[i])
 	}
 	var firstErr error
+	var renamed []renamePair
 	for i, p := range pairs {
 		if tmp[i] == "" {
 			continue
@@ -366,11 +465,8 @@ func renameMany(dir string, pairs []renamePair, notesFile string) error {
 			}
 			continue
 		}
-		if text, ok := notes[p.Old]; ok {
-			delete(notes, p.Old)
-			notes[p.New] = text
-		}
+		renamed = append(renamed, p)
 	}
-	_ = saveNotes(dir, notesFile, notes)
+	renameNotes(dir, notesFile, renamed)
 	return firstErr
 }

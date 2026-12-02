@@ -22,6 +22,10 @@ var trashName = func() string {
 	return "trash"
 }()
 
+// trashAvailable reports whether deleting in dir can go to the trash;
+// here every file system gets one (trashInto makes .Trash-<uid>).
+var trashAvailable = func(dir string) bool { return true }
+
 // trashPaths moves the given absolute paths to the trash: the FreeDesktop
 // trash (home trash, or <mount>/.Trash-<uid> for other filesystems) on
 // Linux and the BSDs, ~/.Trash on macOS.
@@ -51,7 +55,7 @@ func trashOne(p string) error {
 	if data == "" {
 		data = filepath.Join(home, ".local", "share")
 	}
-	if err := trashInto(filepath.Join(data, "Trash"), p); err == nil {
+	if err := trashInto(filepath.Join(data, "Trash"), p, p); err == nil {
 		return nil
 	} else if !isCrossDevice(err) {
 		return err
@@ -61,12 +65,29 @@ func trashOne(p string) error {
 	if err != nil {
 		return err
 	}
-	return trashInto(filepath.Join(top, fmt.Sprintf(".Trash-%d", os.Getuid())), p)
+	// The record in a trash at the top of a mount names the file relative
+	// to that top, so that it is still right when the disk is mounted
+	// somewhere else.
+	rel, err := filepath.Rel(top, p)
+	if err != nil {
+		rel = p
+	}
+	return trashInto(filepath.Join(top, fmt.Sprintf(".Trash-%d", os.Getuid())), p, rel)
+}
+
+// trashInfoPath writes a path the way a .trashinfo record wants it:
+// percent-escaped, with the slashes between its parts left as they are.
+func trashInfoPath(p string) string {
+	parts := strings.Split(filepath.ToSlash(p), "/")
+	for i, part := range parts {
+		parts[i] = url.PathEscape(part)
+	}
+	return strings.Join(parts, "/")
 }
 
 // trashInto moves p into the trash directory t, writing the .trashinfo
-// record first as the spec requires.
-func trashInto(t, p string) error {
+// record first as the spec requires; recorded is the path it names.
+func trashInto(t, p, recorded string) error {
 	files, info := filepath.Join(t, "files"), filepath.Join(t, "info")
 	if err := os.MkdirAll(files, 0o700); err != nil {
 		return err
@@ -75,7 +96,7 @@ func trashInto(t, p string) error {
 		return err
 	}
 	name := uniqueName(files, filepath.Base(p))
-	rec := "[Trash Info]\nPath=" + url.PathEscape(p) + "\nDeletionDate=" + time.Now().Format("2006-01-02T15:04:05") + "\n"
+	rec := "[Trash Info]\nPath=" + trashInfoPath(recorded) + "\nDeletionDate=" + time.Now().Format("2006-01-02T15:04:05") + "\n"
 	infoPath := filepath.Join(info, name+".trashinfo")
 	if err := os.WriteFile(infoPath, []byte(rec), 0o600); err != nil {
 		return err
@@ -94,7 +115,7 @@ func isCrossDevice(err error) bool {
 
 // mountTop walks up from p to the highest directory on the same device.
 func mountTop(p string) (string, error) {
-	st, err := os.Stat(p)
+	st, err := os.Lstat(p) // the entry itself: a link may point to another disk
 	if err != nil {
 		return "", err
 	}

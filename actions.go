@@ -164,6 +164,18 @@ func (a *App) doCopyOrMove(tab *Tab, targets []Entry, dst string, move bool, opt
 		}
 		jobs = append(jobs, job{src, d, e.Name})
 	}
+	// Search results from different directories can share a name, and
+	// would then be written to one destination, each over the one before:
+	// with a move, all but the last were gone.
+	taken := map[string]string{}
+	for _, j := range jobs {
+		k := foldPath(filepath.Clean(j.dst))
+		if first, dup := taken[k]; dup {
+			a.setErr(fmt.Errorf("%s and %s would both become %s; nothing was done", first, j.name, filepath.Base(j.dst)))
+			return
+		}
+		taken[k] = j.name
+	}
 	run := func(overwriteAll bool) {
 		t := &transfer{move: move, flags: copyFlags{Overwrite: overwriteAll, Deref: opts.Deref, KeepTimes: opts.KeepTimes},
 			policy: policy, srcDir: tab.Path, notes: a.cfg.NotesFile}
@@ -267,7 +279,7 @@ func (a *App) renameCurrent() {
 		// box shows, because a one-line status message is easy to miss
 		// when the two names differ by a single letter. OK is the default
 		// button, so Enter does nothing.
-		if di, err := os.Lstat(filepath.Join(dir, name)); err == nil && !strings.EqualFold(name, old) {
+		if di, err := os.Lstat(filepath.Join(dir, name)); err == nil && !sameEntry(filepath.Join(dir, old), filepath.Join(dir, name)) {
 			si, _ := os.Lstat(filepath.Join(dir, old))
 			lines := a.conflictLines([]conflict{{name: name, path: filepath.Join(dir, name), dst: di, src: si}})
 			buttons := []string{"OK", "Overwrite"}
@@ -308,13 +320,20 @@ func (a *App) renameOver(t *Tab, dir, old, name string) {
 			a.setErr(fmt.Errorf("%s could not go to the %s: %v", name, trashName, err))
 			return
 		}
-	} else if err := os.Remove(victim); err != nil {
-		a.setErr(err)
-		return
-	}
-	deleteNote(dir, name, a.cfg.NotesFile)
-	if err := renameMany(dir, []renamePair{{Old: old, New: name}}, a.cfg.NotesFile); err != nil {
-		a.setErr(err)
+		deleteNote(dir, name, a.cfg.NotesFile)
+		if err := renameMany(dir, []renamePair{{Old: old, New: name}}, a.cfg.NotesFile); err != nil {
+			a.setErr(err)
+		}
+	} else {
+		// Without the Recycle Bin the rename itself replaces the file, in
+		// one step. Deleting first lost it whenever the rename then
+		// failed.
+		if err := os.Rename(filepath.Join(dir, old), victim); err != nil {
+			a.setErr(err)
+			return
+		}
+		deleteNote(dir, name, a.cfg.NotesFile)
+		renameNotes(dir, a.cfg.NotesFile, []renamePair{{Old: old, New: name}})
 	}
 	a.reloadAll()
 	t.SetCursorOn(name)
@@ -349,6 +368,13 @@ func (a *App) deleteSelected(permanent bool) {
 	if len(targets) == 0 {
 		return
 	}
+	// Where there is no Recycle Bin the shell deletes for good without a
+	// word, and NEAR then said "moved to the Recycle Bin". Such a delete
+	// is what it is: permanent, and asked about even when deletes are not.
+	noBin := !permanent && !trashAvailable(t.Path)
+	if noBin {
+		permanent = true
+	}
 	run := func() {
 		var err error
 		done := 0
@@ -358,7 +384,7 @@ func (a *App) deleteSelected(permanent bool) {
 				if err = deleteTree(full, func(item string, _, _ int64) bool { return a.progress("Deleting", item, -1, -1) }); err != nil {
 					break
 				}
-				deleteNote(t.Path, e.Name, a.cfg.NotesFile)
+				a.deleteNoteOf(t, e.Name)
 				done++
 			}
 		} else {
@@ -369,9 +395,18 @@ func (a *App) deleteSelected(permanent bool) {
 			a.progress("Moving to the "+trashName, fitLeft(targets[0].Name, 60), -1, -1)
 			if err = trashPaths(paths); err == nil {
 				for _, e := range targets {
-					deleteNote(t.Path, e.Name, a.cfg.NotesFile)
+					a.deleteNoteOf(t, e.Name)
 				}
 				done = len(targets)
+			} else {
+				// The Recycle Bin may have taken some of them: those are
+				// gone, and their notes go with them.
+				for _, e := range targets {
+					if _, serr := os.Lstat(filepath.Join(t.Path, e.Name)); os.IsNotExist(serr) {
+						a.deleteNoteOf(t, e.Name)
+						done++
+					}
+				}
 			}
 		}
 		t.Selected = map[string]bool{}
@@ -385,7 +420,7 @@ func (a *App) deleteSelected(permanent bool) {
 			a.setStatus(fmt.Sprintf("Moved %d entries to the %s", done, trashName))
 		}
 	}
-	if !a.cfg.ConfirmDelete {
+	if !a.cfg.ConfirmDelete && !noBin {
 		run()
 		return
 	}
@@ -407,6 +442,9 @@ func (a *App) deleteSelected(permanent bool) {
 		title = fmt.Sprintf("Delete %d entries permanently?", len(targets))
 		button = "Delete"
 	}
+	if noBin {
+		lines = append(lines, "", "There is no "+trashName+" here: what is deleted is gone.")
+	}
 	a.confirm(title, lines, []string{button, "Cancel"}, func(r int) {
 		if r == 0 {
 			run()
@@ -415,6 +453,12 @@ func (a *App) deleteSelected(permanent bool) {
 }
 
 // ---------------------------------------------------------------- notes
+
+// deleteNoteOf removes the note of an entry of t that no longer exists.
+func (a *App) deleteNoteOf(t *Tab, entry string) {
+	dir, name := t.where(entry)
+	deleteNote(dir, name, a.cfg.NotesFile)
+}
 
 func (a *App) editNote() {
 	if a.inArchive("editing a note") {
@@ -425,19 +469,34 @@ func (a *App) editNote() {
 	if e == nil || e.IsUp {
 		return
 	}
-	name := e.Name
-	a.textDialog("Note for "+fitLeft(name, 40), t.Notes[name], func(text string) {
-		notes := loadNotes(t.Path, a.cfg.NotesFile)
+	// A search result is named by its relative path; its note belongs to
+	// the directory it is in, under its own name, like any other entry's.
+	dir, name := t.where(e.Name)
+	notes, err := readNotes(dir, a.cfg.NotesFile)
+	if err != nil {
+		// Writing over notes that could not be read would lose them all.
+		a.setErr(fmt.Errorf("the notes here cannot be read: %v", err))
+		return
+	}
+	a.textDialog("Note for "+fitLeft(name, 40), notes[name], func(text string) {
+		notes, err := readNotes(dir, a.cfg.NotesFile)
+		if err != nil {
+			a.setErr(err)
+			return
+		}
 		if strings.TrimSpace(text) == "" {
 			delete(notes, name)
 		} else {
 			notes[name] = text
 		}
-		if err := saveNotes(t.Path, a.cfg.NotesFile, notes); err != nil {
+		if err := saveNotes(dir, a.cfg.NotesFile, notes); err != nil {
 			a.setErr(err)
 			return
 		}
-		t.Notes = notes
+		a.dirs.drop(dir) // a cached listing of a network drive carries the notes
+		if t.Find == nil {
+			t.Notes = notes
+		}
 		if strings.TrimSpace(text) == "" {
 			a.setStatus("Note removed")
 		} else {

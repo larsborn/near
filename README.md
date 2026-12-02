@@ -252,7 +252,9 @@ FAR Manager. One static binary; runs on Linux, macOS and Windows.
   Recycle Bin on Windows, the FreeDesktop trash on Linux (home trash, or
   `.Trash-<uid>` on another filesystem) and `~/.Trash` on macOS; `Shift+F8`
   and `Shift+Delete` delete permanently. `delete_to_trash = false` makes the
-  plain keys permanent too.
+  plain keys permanent too. On Windows a network or removable drive has no
+  Recycle Bin: there the plain keys ask to delete permanently, also when
+  `confirm_delete` is off.
 - **Selection keys** as in FAR: `Insert`/`Space` toggle, `Shift+Up`/`Shift+Down`
   toggle and move, `Shift+Home`/`Shift+End` select from the cursor to the
   first/last entry, `Shift+PgUp`/`Shift+PgDn` a page (from an already selected

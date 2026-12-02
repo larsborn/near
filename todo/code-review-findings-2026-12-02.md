@@ -20,26 +20,6 @@ choice (marked *decision*) need a `decisions/` record.
 
 ## A. Losing or damaging files, or acting on the wrong thing
 
-1. **Moving same-named search results with "Overwrite" loses all but one** — confirmed.
-   On a Find tab `doCopyOrMove` (`actions.go:159`) sends every result to
-   `dst/<base name>`, so `x/a.txt` and `y/a.txt` both become `out/a.txt`. Conflicts are
-   only looked for on disk before anything runs. Observed: move of both with Overwrite →
-   `out/a.txt` = "from y", both sources gone, the content of `x/a.txt` exists nowhere.
-   With Ask/Skip the second is silently left behind and still counted as done.
-   *Fix:* detect duplicate destinations among the jobs and refuse or ask. *decision*
-
-2. **Any rename deletes the directory's notes file when it could not be read** —
-   confirmed. `loadNotes` (`notes.go:13`) returns an empty map on a read or JSON error,
-   `renameMany` (`fsops.go:374`) always saves, and `saveNotes` removes the file when the
-   map is empty. Observed: a `.near-notes` with a trailing comma, then one rename in that
-   directory → the notes file is gone. A file momentarily locked does the same.
-   *Fix:* `loadNotes` returns the error; save only when a note actually moved.
-
-3. **Swapping or chaining names in one batch loses notes** — confirmed. The loop at
-   `fsops.go:369` moves notes pair by pair in one map. Observed: notes `{a, b}`, rename
-   a→b and b→a → `{a: "note A"}`; b's note is lost. *Fix:* build the new map from a
-   snapshot of the old one.
-
 4. **A file name can run a command: placeholders are expanded inside inserted names** —
    confirmed for the string, not executed. `insertIntoCmd` (`cmdline.go:52`) quotes the
    name, then `runCommandLine` (`cmdline.go:98`) runs `expandPlaceholders` over the whole
@@ -56,42 +36,6 @@ choice (marked *decision*) need a `decisions/` record.
    parse as an escaped quote — the string is confirmed, the consequence read) nor `%VAR%`.
    *Fix:* expand FAR symbols and `{}` placeholders in one pass over the *template* only,
    never over substituted text; quote on an allow-list instead of a deny-list.
-
-5. **Delete can destroy for good while saying "Moved to the Recycle Bin"** — read, not
-   tried. `trashPaths` (`trash_windows.go:62`) passes `FOF_ALLOWUNDO | FOF_NOCONFIRMATION`.
-   Microsoft documents that on a volume without a Recycle Bin (network shares, many
-   removable drives, bin disabled, item larger than the bin) the shell then deletes
-   permanently without asking; `FOF_WANTNUKEWARNING`, which exists for this and is
-   declared as `fofWantNukeWarning` but never used, is not set. `stillThere` then finds
-   the entry gone and NEAR reports success. `decisions/deletes-are-verified-not-trusted.md`
-   covers only the opposite failure. Needs a test on a real share first. *Fix:* find out
-   beforehand whether the volume has a bin (`SHQueryRecycleBin`) and ask for a permanent
-   delete if not. *decision*
-
-6. **Mass rename on a Find tab moves files out of their directories** — confirmed for
-   the computed pair. `massRename` (`rename.go:44`) uses `t.Path` as the directory and the
-   result's relative path as the old name. With a template and no Find pattern the new
-   name has no separator, so nothing is flagged. Observed: `gamma\inner\deep.md` with
-   replace `doc{n}` → pair `{Old: gamma\inner\deep.md, New: doc1.md}`, no error, i.e. the
-   file is moved into the search root. `renameCurrent` and `copyAsCurrent` already split
-   the name. *Fix:* rename within each entry's own directory, or refuse on a Find tab.
-
-7. **Replacing something with a symbolic link removes it first** — read.
-   `copyNode` (`fsops.go:89-97`) runs `os.RemoveAll(dst)` and then `os.Symlink`. If the
-   link cannot be made (Windows without the privilege or developer mode) the destination
-   is gone and nothing replaced it; if `dst` is a real directory the whole tree is
-   removed, which `decisions/move-overwrite-merges-directories.md` rules out for moves.
-   *Fix:* make the link under a temporary name and rename it over; refuse a directory.
-
-8. **Moving a link onto the file it points to destroys the file** — read.
-   `moveTree` (`fsops.go:207`) uses `sameFile`, which follows links, and then renames:
-   `L -> F` moved onto `F` with Overwrite replaces `F` by a link to itself.
-   *Fix:* compare with `Lstat`.
-
-9. **Rename with Overwrite and the trash off deletes before it knows the rename works**
-   — read. `renameOver` (`actions.go:311`) removes the entry in the way, then calls
-   `renameMany`; if that fails (source locked, name too long) the old file is gone and
-   nothing has its name. *Fix:* `os.Rename` over a file replaces it atomically.
 
 10. **Ctrl+U with one panel hidden makes the invisible panel the active one** —
     confirmed. `swap_panels` (`app.go:1090`) swaps the panels and flips `a.active`, but
@@ -167,13 +111,6 @@ choice (marked *decision*) need a `decisions/` record.
     `"gr\xc3╝├ƒe sch├╢n\n"`. The regression test checks only the first half. *Fix:* keep
     the incomplete tail in the reader and prepend it before deciding.
 
-26. **"Only newer" moves fail on nested directories** (items 3/4) — confirmed.
-    `mergeMove` (`fsops.go:241`) returns nil when files stayed behind, so its caller does
-    not know and tries to remove a directory that still has them. Observed:
-    `remove …\s\d: The directory is not empty`; the transfer stops there and the remaining
-    entries are not attempted. Nothing is lost. The test uses a flat directory.
-    *Fix:* report "something stayed" upwards.
-
 27. **Smaller ones in the same commits** — read or reported. `copyFile` now does
     `Chmod(perm|0o600)` on the temp file, which ignores the umask: a 0666 source becomes
     0666 where it was 0644 (Linux). Overwriting a destination that is a symbolic link now
@@ -198,10 +135,6 @@ choice (marked *decision*) need a `decisions/` record.
     `a.go`, `b.go`, `abc.go` exist, the query returns `abc.go` only. *Fix:* skip from `[`
     to its `]`.
 
-30. **F6 to the same name in another case says "exists"** — confirmed on Windows.
-    `moveTree` (`fsops.go:204`) returns "exists" before it looks at `sameFile`. Observed:
-    `foo.txt` → `FOO.TXT`: `FOO.TXT exists`. *Fix:* test `sameFile` first.
-
 31. **Output that arrives within 30 ms of the last redraw is not shown** — read. The
     reader (`console.go:490`) drops the redraw event when one was posted less than 30 ms
     ago and never makes up for it, and the loop has no timer: a prompt printed right after
@@ -223,11 +156,6 @@ choice (marked *decision*) need a `decisions/` record.
     (Linux); the search dialog puts the cursor back on the first result whenever the index
     count changes; `RebuildAsync` checks `Building()` before it is set; a watcher read
     loop that ends on an error says nothing; `watchN` never goes down.
-
-35. **Notes on a Find tab go to the wrong file** — reported. `editNote` stores under the
-    relative path in the search root's notes file, where it is never shown; deleting a
-    result leaves its real note behind. `editNote` also leaves a cached network listing
-    stale.
 
 36. **Which action a doubly bound key runs changes from start to start** — reported.
     `buildKeymap` (`app.go:167`) ranges over a map; a user binding that collides with a

@@ -24,19 +24,6 @@ choice (marked *decision*) need a `decisions/` record.
 
 ## A. Losing or damaging the user's files
 
-8. **Rename on a case-sensitive filesystem can strand the file** — read (needs Linux).
-   `renameCurrent` (`actions.go`) skips the clash check when `strings.EqualFold(name, old)`,
-   meaning "only the case changed". On Linux `file.txt` → `FILE.txt` while a different
-   `FILE.txt` exists passes the check, `renameMany` moves the file to a temp name, finds the
-   target taken and leaves it as `file.txt.near-tmp-0-0`. *Fix:* use `sameFile(old, new)`
-   instead of `EqualFold`; item 7's rollback covers the rest.
-
-11. **Copying a FIFO, socket or device hangs the transfer worker** — read (Linux).
-    `copyNode`'s default branch calls `copyFile` on anything that is not a directory or
-    symlink; opening a named pipe blocks forever and Esc is only checked between blocks.
-    *Fix:* skip (and report) entries where `!info.Mode().IsRegular()`.
-
-
 ## C. Smaller
 
 25. **Pasting into an input box does nothing where the clipboard is only reachable through
@@ -51,7 +38,7 @@ choice (marked *decision*) need a `decisions/` record.
     is ignored, so "Opened x" is shown even when nothing handles the file.
 
 ## Suggested order
-8 first: it can leave a file under a temporary name. Then 11 (a hang), 25, and 31.
+25, then what is left of 31.
 
 ## Acceptance
 Each item either fixed with a test that fails without the fix, or consciously declined with

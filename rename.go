@@ -46,6 +46,13 @@ func (a *App) massRename() {
 		return
 	}
 	t := a.tab()
+	if t.Find != nil {
+		// The results are named by their paths, and a rule that rewrites
+		// the whole name moved them out of their directories into the
+		// one the search started in.
+		a.setErr(fmt.Errorf("mass rename works on the entries of one directory, not on search results"))
+		return
+	}
 	targets := t.Targets()
 	if len(targets) == 0 {
 		return
