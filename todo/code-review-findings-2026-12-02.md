@@ -113,34 +113,7 @@ choice (marked *decision*) need a `decisions/` record.
     slow-directory box, the entries stay, and an action on `docs` then means the real
     `<dir>\docs`. *Fix:* switch state only after the read succeeded, as `navigate` does.
 
-13. **The editor saves over a read-only file on Linux and macOS** — read.
-    `writeFileSafely` (`editor.go:194`) renames a temp file over the target, which needs
-    write permission on the directory only: a `chmod 444` file is replaced without a word,
-    and a file owned by someone else changes owner. On Windows the rename is refused.
-    `decisions/editor-keeps-a-files-encoding.md` lists hard links and ACLs, not this.
-    *Fix:* check the target is writable first; write in place when the owner differs.
-
 ## B. Crashes, hangs, stuck states
-
-14. **End in an empty menu crashes NEAR** — confirmed: `index out of range [-1]`.
-    `ListDialog` End (`dialogs.go:616`) sets `Cursor = len(Items)-1`; `move` returns early
-    on an empty list and `Draw` indexes `Items[-1]`. Reachable through the user menu:
-    Ins → "Insert menu" makes an empty submenu; so does deleting a menu's last item.
-    *Fix:* clamp to 0 and guard `Draw`.
-
-15. **Ctrl+Up in the editor, then typing, crashes NEAR** — confirmed:
-    `slice bounds out of range [:40] with capacity 0`. The Ctrl+Up branch
-    (`editor.go:700`) moves the cursor up a row when it scrolls off the bottom without
-    clamping the column (Ctrl+Down does). Cursor at the end of a long line on the last
-    visible row, shorter line above, Ctrl+Up, any character. Unsaved text is lost.
-    *Fix:* `e.clampCursor()` in that branch.
-
-16. **"Replace all" with a replacement that still matches runs a million times** —
-    confirmed. The wrap test in `replaceLoop` (`editor.go:580`) is `c1 < lastCol`, and a
-    replacement of the same length puts the wrapped match exactly at `lastCol`. Observed:
-    one "foo" in the file, replace with "Foo" (search is case-insensitive), All → status
-    "Replaced 1000001 occurrences", 1,000,001 undo records. *Fix:* stop when the search
-    comes back to the first replaced position, or count the matches up front.
 
 17. **Comparing two files that have little in common takes gigabytes** — confirmed.
     `myersDiff` (`compare.go:290`) keeps a full copy of `v` (2·(n+m)+2 ints) per round.
@@ -184,10 +157,6 @@ choice (marked *decision*) need a `decisions/` record.
     1.6 s at 1 MB), and reported: a key press wraps about three times. *Fix:* measure only
     a window of the line, and wrap only the rows shown.
 
-23. **Every edit copies the slice of all following lines** — reported. `edit`
-    (`editor.go:280`) allocates `rest` on each change, so "Replace all" is quadratic in
-    lines × matches and typing at the top of a very large file is sluggish.
-
 ## C. The fixes of the first review that are incomplete
 
 24. **Console output: a UTF-8 character split across two reads garbles the second read**
@@ -197,13 +166,6 @@ choice (marked *decision*) need a `decisions/` record.
     Observed for "grüße schön" split after the first byte of "ü":
     `"gr\xc3╝├ƒe sch├╢n\n"`. The regression test checks only the first half. *Fix:* keep
     the incomplete tail in the reader and prepend it before deciding.
-
-25. **Editor: a file with a BOM and one invalid byte cannot be saved as it was** (item
-    6) — confirmed. `text()` (`editor.go:114`) puts the BOM into the string, and
-    `encode1252` has no byte for U+FEFF. Observed: `encoded()` fails with
-    `'\ufeff' cannot be written in Windows-1252` on an unchanged file, so F2 always asks,
-    and "Save as UTF-8" rewrites every accented byte — the damage the fix was to prevent.
-    *Fix:* write the BOM bytes outside the encoding step.
 
 26. **"Only newer" moves fail on nested directories** (items 3/4) — confirmed.
     `mergeMove` (`fsops.go:241`) returns nil when files stayed behind, so its caller does
@@ -245,11 +207,6 @@ choice (marked *decision*) need a `decisions/` record.
     ago and never makes up for it, and the loop has no timer: a prompt printed right after
     a burst ("Stage this hunk?") stays invisible until a key is pressed. *Fix:* a trailing
     post from a timer.
-
-32. **Errors and messages are invisible while the editor is open** — confirmed. The
-    editor covers the status row. Observed: `setErr` with the editor open → the text is
-    nowhere on screen. A failed F2 (full disk, read-only) therefore looks like nothing
-    happened, as does "not found". *Fix:* show `a.status` in the editor's own frame.
 
 33. **Compare folders** — read. A file and a directory of the same name are not marked
     (`compare.go:71`); names are matched exactly on Windows, so `Readme.txt` and

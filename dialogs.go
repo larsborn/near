@@ -614,7 +614,7 @@ func (d *ListDialog) HandleKey(a *App, ev *tcell.EventKey) {
 		d.Cursor = 0
 		d.move(0, rows)
 	case "End":
-		d.Cursor = len(d.Items) - 1
+		d.Cursor = maxInt(0, len(d.Items)-1) // an empty list has no last item
 		d.move(0, rows)
 	case "Enter":
 		d.select_(a)
@@ -671,6 +671,9 @@ func (d *ListDialog) HandleKey(a *App, ev *tcell.EventKey) {
 func (d *ListDialog) Draw(a *App) {
 	th := a.theme
 	rows := d.visibleRows(a)
+	if d.Cursor < 0 {
+		d.Cursor = 0
+	}
 	if d.Cursor < d.Top {
 		d.Top = d.Cursor
 	}

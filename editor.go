@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/gdamore/tcell/v2"
@@ -28,6 +30,8 @@ type Editor struct {
 	bom       bool
 	cp1252    bool // the file is not UTF-8: read, and written back, as Windows-1252
 	finalNL   bool
+	wasEmpty  bool   // nothing was in the file: saving it untouched writes nothing
+	afterSave func() // run once the next save succeeds (closing with Save)
 	overwrite bool
 	tabSize   int
 	undo      []editRec
@@ -68,13 +72,14 @@ func newEditor(path string, tabSize int) (*Editor, error) {
 			return nil, err
 		}
 		e.isNew = true
+		e.wasEmpty = true
 		e.lines = [][]rune{{}}
 		return e, nil
 	}
 	if bytes.IndexByte(data, 0) >= 0 {
 		return nil, fmt.Errorf("%s is a binary file", path)
 	}
-	if bytes.HasPrefix(data, []byte{0xEF, 0xBB, 0xBF}) {
+	if bytes.HasPrefix(data, utf8BOM) {
 		e.bom = true
 		data = data[3:]
 	}
@@ -90,6 +95,7 @@ func newEditor(path string, tabSize int) (*Editor, error) {
 	e.crlf = strings.Contains(text, "\r\n")
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	e.finalNL = strings.HasSuffix(text, "\n") || text == ""
+	e.wasEmpty = text == ""
 	if e.finalNL && text != "" {
 		text = text[:len(text)-1]
 	}
@@ -105,24 +111,37 @@ func (e *Editor) text() string {
 		parts[i] = string(l)
 	}
 	s := strings.Join(parts, "\n")
+	if e.wasEmpty && s == "" {
+		return "" // an empty file saved untouched stays empty, not one line break
+	}
 	if e.finalNL {
 		s += "\n"
 	}
 	if e.crlf {
 		s = strings.ReplaceAll(s, "\n", "\r\n")
 	}
-	if e.bom {
-		s = "\xEF\xBB\xBF" + s
-	}
 	return s
 }
 
-// encoded is the file's contents in the encoding it was read in.
+// utf8BOM is the byte order mark some Windows programs put before UTF-8.
+var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
+
+// encoded is the file's contents in the encoding it was read in. The byte
+// order mark is put back as the three bytes it was, outside the encoding:
+// Windows-1252 has no character for it, so a file with a mark and one
+// stray byte could not be saved as it was at all.
 func (e *Editor) encoded() ([]byte, error) {
-	if !e.cp1252 {
-		return []byte(e.text()), nil
+	data := []byte(e.text())
+	if e.cp1252 {
+		var err error
+		if data, err = encode1252(e.text()); err != nil {
+			return nil, err
+		}
 	}
-	return encode1252(e.text())
+	if e.bom {
+		data = append(append([]byte{}, utf8BOM...), data...)
+	}
+	return data, nil
 }
 
 // decode1252 reads bytes as Windows-1252. Five byte values have no
@@ -170,17 +189,24 @@ func (e *Editor) save(a *App, path string) bool {
 				if r == 1 {
 					e.cp1252 = false
 					e.save(a, path)
+				} else {
+					e.afterSave = nil
 				}
 			})
 		return false
 	}
 	if err := writeFileSafely(path, data); err != nil {
+		e.afterSave = nil
 		a.setErr(err)
 		return false
 	}
 	e.path = path
 	e.modified, e.saved, e.isNew = false, true, false
 	a.setStatus("Saved " + path)
+	if then := e.afterSave; then != nil {
+		e.afterSave = nil
+		then()
+	}
 	return true
 }
 
@@ -199,6 +225,14 @@ func writeFileSafely(path string, data []byte) error {
 	mode := os.FileMode(0o644)
 	if st, err := os.Stat(target); err == nil {
 		mode = st.Mode().Perm()
+		// Renaming over a file asks only the directory for permission, so
+		// a file marked read-only was replaced without a word on Linux
+		// and macOS. What may not be written is not replaced either.
+		f, err := os.OpenFile(target, os.O_WRONLY, 0)
+		if err != nil {
+			return err
+		}
+		f.Close()
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(target), copyPartPrefix+"*")
 	if err != nil {
@@ -277,8 +311,9 @@ func (e *Editor) edit(r1, c1, r2, c2 int, ins string) editRec {
 		}
 		newLines = append(newLines, line)
 	}
-	rest := append([][]rune{}, e.lines[r2+1:]...)
-	e.lines = append(append(e.lines[:r1], newLines...), rest...)
+	// slices.Replace moves the lines after the edit only when their number
+	// changes; copying them all for every edit made "replace all" quadratic.
+	e.lines = slices.Replace(e.lines, r1, r2+1, newLines...)
 	e.row, e.col = advance(r1, c1, ins)
 	e.wantCol = e.col
 	e.modified = true
@@ -561,6 +596,75 @@ func (e *Editor) askReplace(a *App) {
 	})
 }
 
+// lowerRunes lowercases rune by rune, so positions stay rune positions.
+func lowerRunes(s []rune) []rune {
+	out := make([]rune, len(s))
+	for i, r := range s {
+		out[i] = unicode.ToLower(r)
+	}
+	return out
+}
+
+// matchFrom returns where e.search next occurs at or after (r,c), looking
+// to the end of the text and not around to its start.
+func (e *Editor) matchFrom(r, c int) (int, int, bool) {
+	q := lowerRunes([]rune(e.search))
+	for ; r < len(e.lines); r, c = r+1, 0 {
+		line := lowerRunes(e.lines[r])
+		for i := c; i+len(q) <= len(line); i++ {
+			if slices.Equal(line[i:i+len(q)], q) {
+				return r, i, true
+			}
+		}
+	}
+	return 0, 0, false
+}
+
+// replaceAll replaces every occurrence, starting with the one the search
+// stands on, and returns how many there were. It goes from there to the
+// end and then from the top to where it started, so no place is visited
+// twice: telling "wrapped around" from the position of the next match
+// failed when a replacement still matched ("foo" by "Foo", the search
+// ignoring case) and went on for a million rounds.
+func (e *Editor) replaceAll() int {
+	qn := len([]rune(e.search))
+	if qn == 0 {
+		return 0
+	}
+	startR, startC, _, _, ok := e.selRange()
+	if !ok {
+		startR, startC = e.row, e.col
+	}
+	count := 0
+	replaceAt := func(r, c int) (int, int) {
+		e.change(r, c, r, c+qn, e.replace, false)
+		count++
+		return advance(r, c, e.replace)
+	}
+	for r, c := startR, startC; ; {
+		mr, mc, ok := e.matchFrom(r, c)
+		if !ok {
+			break
+		}
+		r, c = replaceAt(mr, mc)
+	}
+	// The part before the starting point; the point moves with what is
+	// replaced ahead of it.
+	endR, endC := startR, startC
+	for r, c := 0, 0; ; {
+		mr, mc, ok := e.matchFrom(r, c)
+		if !ok || mr > endR || (mr == endR && mc+qn > endC) {
+			break
+		}
+		r, c = replaceAt(mr, mc)
+		if mr == endR {
+			endC += c - (mc + qn)
+		}
+		endR += r - mr
+	}
+	return count
+}
+
 // replaceLoop asks for each match (or replaces all) until no match is left.
 func (e *Editor) replaceLoop(a *App, all bool) {
 	count := 0
@@ -572,21 +676,7 @@ func (e *Editor) replaceLoop(a *App, all bool) {
 		}
 	}
 	if all {
-		// Matches are visited in file order; a match before the previous
-		// one means the search wrapped around, so everything is done.
-		lastRow, lastCol := -1, -1
-		for {
-			r1, c1, _, _, ok := e.selRange()
-			if !ok || r1 < lastRow || (r1 == lastRow && c1 < lastCol) || count > 1000000 {
-				break
-			}
-			lastRow, lastCol = r1, c1
-			doReplace()
-			lastCol += len([]rune(e.replace)) - len([]rune(e.search))
-			if !e.find(a, false) {
-				break
-			}
-		}
+		count = e.replaceAll()
 		e.selected = false
 		a.setStatus(fmt.Sprintf("Replaced %d occurrences", count))
 		return
@@ -613,6 +703,7 @@ func (e *Editor) replaceLoop(a *App, all bool) {
 func (e *Editor) rows(a *App) int { return maxInt(1, a.h-2) }
 
 func (e *Editor) HandleKey(a *App, ev *tcell.EventKey) {
+	a.status, a.statusErr = "", false // a message stays until the next key, as in the panels
 	rows := e.rows(a)
 	name := keyName(ev)
 	shift := strings.Contains(name, "Shift+")
@@ -702,6 +793,9 @@ func (e *Editor) HandleKey(a *App, ev *tcell.EventKey) {
 			e.top--
 			if e.row >= e.top+rows {
 				e.row--
+				// The line above can be shorter; a column past its end made
+				// the next keystroke slice beyond the line.
+				e.clampCursor()
 			}
 		}
 		return
@@ -845,9 +939,11 @@ func (e *Editor) close(a *App) {
 	a.confirm("File was changed", []string{fitLeft(e.path, a.w-10)}, []string{"Save", "Don't save", "Cancel"}, func(r int) {
 		switch r {
 		case 0:
-			if e.save(a, e.path) {
-				finish(true)
-			}
+			// The save may first have to ask (text the file's encoding
+			// cannot hold) and then happens in that box's callback; closing
+			// follows whichever save succeeds.
+			e.afterSave = func() { finish(true) }
+			e.save(a, e.path)
 		case 1:
 			finish(false)
 		}
@@ -945,6 +1041,17 @@ func (e *Editor) Draw(a *App) {
 	foot := " F2 Save  Shift+F2 Save as  F7 Find  Shift+F7 Next  Ctrl+F7 Replace  Alt+F8 Go to  Ctrl+Z Undo  Ctrl+Y Del line  F1 Keys  Esc Exit "
 	a.fill(0, a.h-1, a.w, 1, th.KeyLabel)
 	a.print(0, a.h-1, a.w, th.KeyLabel, fitLeft(foot, a.w))
+	// The editor covers the panels' status row, so what is reported while
+	// it is open — a save that failed, text that was not found — is shown
+	// here until the next key; it used to be visible only after closing.
+	if a.status != "" {
+		st := th.Status
+		if a.statusErr {
+			st = th.StatusErr
+		}
+		a.fill(0, a.h-1, a.w, 1, st)
+		a.print(0, a.h-1, a.w, st, fitLeft(" "+a.status, a.w))
+	}
 }
 
 const editorHelp = `near editor keys (modelled on FAR's editor)
