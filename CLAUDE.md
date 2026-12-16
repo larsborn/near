@@ -294,6 +294,10 @@ queued (`SearchDialog.dirty` + `HasPendingEvent`).
 - Ctrl+Enter only arrives as a distinct key on terminals with modifyOtherKeys/kitty/win32-input
   support (tcell enables them); Ctrl+J is the bound fallback.
 - Build artifacts `near.exe`, `near-linux-*` live in the repo root and are git-ignored.
+- The Explorer context menu's COM objects live on the shell thread (`shellthread_windows.go`,
+  `onShellThread`), an STA that dispatches window messages between calls; every
+  `shellMenu` method goes through it. Without message dispatch "Properties" never shows its
+  sheet. Tests that open real windows run only with `NEAR_GUI_TESTS=1`.
 - The search can be asked for from outside: on Windows each process owns the named event
   `Local\NEAR-search-<pid>` (`summon_windows.go`), setting it posts `EventSummon` →
   `summonSearch`, and `near -search` starts with the dialog open. The global hotkey itself

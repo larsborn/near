@@ -8,9 +8,12 @@ Finder actions (macOS). NEAR's own actions are appended after a separator.
 
 ## Open points
 - **Windows, verbs that show windows**: `InvokeCommand` is called with `hwnd = 0`.
-  "Properties", "Open with…", "Send to → Mail recipient", "Share" and the 7-Zip dialogs
-  were not all tried. Some verbs may require a window handle or a message loop; NEAR has no
-  HWND (console) — `GetConsoleWindow()` could be passed as `hwnd` in `cmInvokeCommandInfoEx`.
+  The menu's objects live on the shell thread (`shellthread_windows.go`), which dispatches
+  window messages; before that "Properties" never showed its sheet (it calls back into the
+  menu's thread). Properties is verified (`NEAR_GUI_TESTS=1 go test -run
+  TestShellPropertiesShowsTheSheet`). "Open with…", "Send to → Mail recipient", "Share" and
+  the 7-Zip dialogs were not tried since. `GetConsoleWindow()` could still be passed as
+  `hwnd` in `cmInvokeCommandInfoEx` if a verb wants an owner window.
 - **Windows, Menu key**: the console never reports VK_APPS, so `menukey_windows.go` polls
   `GetAsyncKeyState` every 40 ms while NEAR's console window is in the foreground. Verify it
   fires exactly once per press under Windows Terminal and conhost and does not trigger when

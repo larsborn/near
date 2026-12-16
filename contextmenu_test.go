@@ -9,8 +9,8 @@ import (
 )
 
 func TestContextMenuOpensAndNavigates(t *testing.T) {
-	// The shell's COM objects belong to one thread; NEAR's main goroutine is
-	// locked to one, a test goroutine has to ask.
+	// The shell's COM objects live on the shell thread; the lock stands in
+	// for NEAR's main goroutine, which is locked too (the clipboard needs it).
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	a, _ := testApp(t)

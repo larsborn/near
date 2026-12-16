@@ -13,8 +13,14 @@ import (
 )
 
 // The Explorer context menu for files, through the shell's IContextMenu.
-// COM objects are apartment-threaded, so the main goroutine is locked to
-// its OS thread for the life of the process.
+// Its COM objects are apartment-threaded and live on one thread of their
+// own, the shell thread below, which pumps window messages while it waits.
+// That is not optional: "Properties" builds its sheet on another thread
+// that calls back into the menu's thread, and on a thread that never
+// dispatches messages the sheet simply never appeared.
+//
+// The main goroutine stays locked to its OS thread as well; the clipboard
+// code opens and closes the clipboard there and expects one thread.
 
 func init() { runtime.LockOSThread() }
 
@@ -114,14 +120,13 @@ type shellMenu struct {
 }
 
 // openShellMenu builds the Explorer context menu for the given files in dir.
-func openShellMenu(dir string, names []string) (*shellMenu, error) {
-	// COM apartments are per thread, so this cannot be done once globally:
-	// a caller on another thread would find no apartment and every shell
-	// call would fail. CoInitializeEx is counted per thread and returns
-	// S_FALSE (reported as an error by the wrapper) when the thread already
-	// has one, so calling it every time is right and cheap. Any real problem
-	// shows up in the calls below.
-	_ = windows.CoInitializeEx(0, coinitApartmentThreaded)
+func openShellMenu(dir string, names []string) (m *shellMenu, err error) {
+	onShellThread(func() { m, err = buildShellMenu(dir, names) })
+	return m, err
+}
+
+// buildShellMenu is openShellMenu on the shell thread.
+func buildShellMenu(dir string, names []string) (*shellMenu, error) {
 	m := &shellMenu{}
 	var err error
 	if m.dirW, err = windows.UTF16PtrFromString(dir); err != nil {
@@ -131,18 +136,18 @@ func openShellMenu(dir string, names []string) (*shellMenu, error) {
 	for _, n := range names {
 		p, err := windows.UTF16PtrFromString(dir + `\` + n)
 		if err != nil {
-			m.Close()
+			m.close()
 			return nil, err
 		}
 		var pidl unsafe.Pointer
 		if r, _, _ := shParseDisplayName.Call(uintptr(unsafe.Pointer(p)), 0, uintptr(unsafe.Pointer(&pidl)), 0, 0); !hrOK(r) {
-			m.Close()
+			m.close()
 			return nil, fmt.Errorf("SHParseDisplayName(%s): 0x%x", n, r)
 		}
 		m.pidls = append(m.pidls, pidl)
 		var psf, child unsafe.Pointer
 		if r, _, _ := shBindToParent.Call(uintptr(pidl), uintptr(unsafe.Pointer(&iidIShellFolder)), uintptr(unsafe.Pointer(&psf)), uintptr(unsafe.Pointer(&child))); !hrOK(r) {
-			m.Close()
+			m.close()
 			return nil, fmt.Errorf("SHBindToParent: 0x%x", r)
 		}
 		if m.psf == nil {
@@ -153,13 +158,13 @@ func openShellMenu(dir string, names []string) (*shellMenu, error) {
 		children = append(children, child)
 	}
 	if len(children) == 0 {
-		m.Close()
+		m.close()
 		return nil, errors.New("nothing selected")
 	}
 	// IShellFolder::GetUIObjectOf is vtable slot 10.
 	if r := comCall(m.psf, 10, 0, uintptr(len(children)), uintptr(unsafe.Pointer(&children[0])),
 		uintptr(unsafe.Pointer(&iidIContextMenu)), 0, uintptr(unsafe.Pointer(&m.pcm))); !hrOK(r) {
-		m.Close()
+		m.close()
 		return nil, fmt.Errorf("GetUIObjectOf: 0x%x", r)
 	}
 	// Submenus such as "Send to" are filled on demand through IContextMenu2/3.
@@ -169,12 +174,12 @@ func openShellMenu(dir string, names []string) (*shellMenu, error) {
 	}
 	m.hmenu, _, _ = createPopupMenu.Call()
 	if m.hmenu == 0 {
-		m.Close()
+		m.close()
 		return nil, errors.New("CreatePopupMenu failed")
 	}
 	// IContextMenu::QueryContextMenu is slot 3.
 	if r := comCall(m.pcm, 3, m.hmenu, 0, menuIDFirst, menuIDLast, 0); !hrOK(r) {
-		m.Close()
+		m.close()
 		return nil, fmt.Errorf("QueryContextMenu: 0x%x", r)
 	}
 	m.root = m.entries(m.hmenu)
@@ -182,6 +187,19 @@ func openShellMenu(dir string, names []string) (*shellMenu, error) {
 }
 
 func (m *shellMenu) Entries() []menuEntry { return m.root }
+
+// verb is the language-independent name of an entry's command, such as
+// "properties" or "open"; empty for commands that have none.
+func (m *shellMenu) verb(e menuEntry) (v string) {
+	onShellThread(func() {
+		buf := make([]uint16, 128)
+		// IContextMenu::GetCommandString is slot 5; GCS_VERBW = 4.
+		if r := comCall(m.pcm, 5, uintptr(e.id-menuIDFirst), 4, 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf))); hrOK(r) {
+			v = windows.UTF16ToString(buf)
+		}
+	})
+	return v
+}
 
 // entries reads the items of a menu handle.
 func (m *shellMenu) entries(hmenu uintptr) []menuEntry {
@@ -216,10 +234,15 @@ func (m *shellMenu) entries(hmenu uintptr) []menuEntry {
 
 // Expand fills a submenu (WM_INITMENUPOPUP through IContextMenu3/2) and
 // returns its entries.
-func (m *shellMenu) Expand(e menuEntry) []menuEntry {
+func (m *shellMenu) Expand(e menuEntry) (out []menuEntry) {
 	if e.submenu == 0 {
 		return nil
 	}
+	onShellThread(func() { out = m.expand(e) })
+	return out
+}
+
+func (m *shellMenu) expand(e menuEntry) []menuEntry {
 	lparam := uintptr(uint32(e.index))
 	switch {
 	case m.pcm3 != nil:
@@ -232,7 +255,12 @@ func (m *shellMenu) Expand(e menuEntry) []menuEntry {
 }
 
 // Invoke runs a menu command.
-func (m *shellMenu) Invoke(e menuEntry) error {
+func (m *shellMenu) Invoke(e menuEntry) (err error) {
+	onShellThread(func() { err = m.invoke(e) })
+	return err
+}
+
+func (m *shellMenu) invoke(e menuEntry) error {
 	id := e.id
 	info := cmInvokeCommandInfoEx{
 		cbSize:       uint32(unsafe.Sizeof(cmInvokeCommandInfoEx{})),
@@ -249,7 +277,9 @@ func (m *shellMenu) Invoke(e menuEntry) error {
 	return nil
 }
 
-func (m *shellMenu) Close() {
+func (m *shellMenu) Close() { onShellThread(m.close) }
+
+func (m *shellMenu) close() {
 	if m.hmenu != 0 {
 		destroyMenu.Call(m.hmenu)
 		m.hmenu = 0
