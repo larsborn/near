@@ -9,14 +9,17 @@ import "github.com/gdamore/tcell/v2"
 // bound to something else altogether.
 type EventSummon struct{ tcell.EventTime }
 
-// summonSearch opens the search dialog over whatever is on screen, unless
-// it is what the user is already looking at.
+// summonSearch opens the search dialog over whatever is on screen. A search
+// dialog that is already open is brought to the top instead of a second
+// one being stacked: results go to the first search dialog in the stack,
+// and a second one would never see its own.
 func (a *App) summonSearch() {
-	if n := len(a.dialogs); n > 0 {
-		if _, ok := a.dialogs[n-1].(*SearchDialog); ok {
+	a.qsActive = false
+	for _, d := range a.dialogs {
+		if s, ok := d.(*SearchDialog); ok {
+			a.lift(s)
 			return
 		}
 	}
-	a.qsActive = false
 	a.showSearch()
 }

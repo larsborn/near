@@ -28,6 +28,9 @@ func readNotes(dir, notesFile string) (map[string]string, error) {
 	if err := json.Unmarshal(data, &notes); err != nil {
 		return nil, fmt.Errorf("%s: %v", path, err)
 	}
+	if notes == nil {
+		notes = map[string]string{} // the file said null; writers add to it
+	}
 	return notes, nil
 }
 

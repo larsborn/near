@@ -194,7 +194,6 @@ func (a *App) copyPathKey(name string) (ok, dirOnly bool) {
 	return false, false
 }
 
-// actionHelp documents every built-in action, in display order.
 // panelOnly reports whether an action works on what a panel shows — its
 // cursor, its selection, the entry under the cursor — and therefore has no
 // meaning while the panels are hidden behind the console view.
@@ -211,6 +210,7 @@ func panelOnly(action string) bool {
 	return false
 }
 
+// actionHelp documents every built-in action, in display order.
 var actionHelp = []struct{ Action, Help string }{
 	{"help", "Show this help"},
 	{"quit", "Quit"},

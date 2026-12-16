@@ -346,10 +346,11 @@ func (a *App) startTransfer(t *transfer, background bool) {
 
 func (a *App) transferDone(t *transfer) {
 	s := t.snapshot()
-	// Close the modal box if it is showing this transfer.
-	if len(a.dialogs) > 0 {
-		if d, ok := a.top().(*TransferDialog); ok && d.t == t {
-			a.pop()
+	// Close the modal box if it is showing this transfer, on top or not.
+	for _, dlg := range a.dialogs {
+		if d, ok := dlg.(*TransferDialog); ok && d.t == t {
+			a.remove(d)
+			break
 		}
 	}
 	// The directories it wrote to (and, for a move, took from) may be

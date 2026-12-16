@@ -22,9 +22,10 @@ Delete an item when it is fixed or shown to be wrong; delete the file when it is
   `review2_fsops_test.go`, skipped on Windows without the privilege) passed on the ubuntu
   and macos runners for commit `98076d3` on 2026-12-02 — the first run green on all three
   systems since 2026-11-28. Nobody has used these paths on a real Linux or macOS desktop.
-- `xdg-open` failing fast is now reported (`platform_other.go`, 400 ms wait), and macOS
-  "Get Info" escapes backslashes in its AppleScript (`shellmenu_other.go`) — neither has a
-  test or was tried.
+- `xdg-open` failing fast is now reported (`platform_other.go`, 400 ms wait) — no test,
+  not tried. macOS "Get Info" escaping: the 2026-12-02 fix was a no-op (backslash replaced
+  by itself); fixed on 2026-12-16 with `TestAppleScriptString` (run in WSL Ubuntu), still
+  never tried on a Mac.
 
 ## Still open: can lose or expose something
 - **Recycle Bin switched off, or an entry larger than the bin** (Windows, local disk):
@@ -95,8 +96,7 @@ Delete an item when it is fixed or shown to be wrong; delete the file when it is
   `drives_windows.go` remembers "local" for a letter that is mapped to a share later.
 - **Linux desktop menu**: `.desktop` `Exec` lines are split on spaces
   (`shellmenu_other.go`).
-- **Menus**: a menu item is not refused inside an archive (its `{path}` then names
-  something that does not exist); a list file (`!@!`) can be removed while a detached menu
+- **Menus**: a list file (`!@!`) can be removed while a detached menu
   command still reads it (`dropListFiles`); "Insert menu" with the hot key `--` makes a
   separator and an orphan menu.
 - **Start and stop**: SIGTERM and SIGHUP are not handled on Unix (terminal left in raw
@@ -108,6 +108,43 @@ Delete an item when it is fixed or shown to be wrong; delete the file when it is
   truncating in place failed; on Windows it also fails where truncating worked — a
   destination another program holds open without delete sharing. Needs a superseding note,
   and perhaps the in-place fallback `writeFileSafely` has.
+
+## Third review, 2026-12-16 (commits `ec528b8..211ff17`): what was not fixed
+Found by reviewers reading the code; the ones marked *verified* were read back by hand.
+Fixed the same day, with tests: AppleScript escaping, a summoned search stacking a second
+one, a transfer box left under a summoned search, Rename→Overwrite using the Recycle Bin
+where there is none and failing on a read-only file, menu commands inside an archive, the
+diff viewer calling a large insertion "too different", a stale terminal-clipboard target,
+a notes file holding `null`, two doc comments on the wrong declarations.
+- **Hard links count as the same entry** (`sameEntry` is `os.SameFile` on `Lstat`):
+  moving `a/x` onto its hard link `b/x` calls `rename(2)`, which does nothing and reports
+  success on POSIX; the note moves, the file does not. Renaming onto a hard link of itself
+  skips the clash box and does nothing.
+- **Editor messages are lost when it closes** (*verified*): `Editor.HandleKey` clears the
+  status on every key, so "Saved …", "Replaced N occurrences" are gone after the Esc that
+  closes it, and a status from before F4 is wiped.
+- **FIFOs block the event loop** outside copy and Find: F3 (`newFileViewer`), F4
+  (`newEditor`), compare by content (`sameContent`) and the diff viewer open a named pipe
+  and wait for a writer. `isSpecial` is only checked in `copyNode` and Find.
+- **Modes that ignore the umask**: `zip.go` `extractFile` and `writeFileSafely` for a new
+  file `Chmod` to 0644 (the copy fix made `createPart` honour the umask).
+- **`writeFileSafely` does not `Sync` the temp file** before the rename, so after a power
+  loss the renamed file can be empty — the failure it was written against. It also drops
+  hard links, ACLs and alternate streams of the file it replaces (editor only).
+- **Console**: the trailing redraw from `time.AfterFunc` uses plain `PostEvent` and can be
+  dropped on a full queue; an `ESC` followed by a byte in 0x20–0x2f stays pending (up to 8
+  bytes) and swallows what follows.
+- **Summon in the console view** opens the search; Enter on a result navigates the hidden
+  panel and nothing visible happens (also true of Ctrl+F there).
+- **`decisions/file-names-are-never-expanded-as-templates.md`** lists the characters left
+  unquoted without `~` inside a name (allowed since `98076d3`); needs a superseding or
+  amending note.
+- **Untested branches** (from a coverage run): the search dialog keeping its cursor on the
+  same file when a query is answered again (`searchdialog.go` `apply`); symlink copy onto
+  an existing link and its failure cleanup (`fsops.go`); `renameNote` into another
+  directory and the `readNotes`-error refusals (`notes.go`, `actions.go`); `saveCache`
+  re-marking the index dirty after a failed save; the console's final partial line on a
+  read error; the viewer's non-wrap page and Down clamp; the `-search` start-up path.
 
 ## Seen while testing, not understood
 - The Linux test binary, cross-compiled and run once on scavenger (`192.168.1.92`) on

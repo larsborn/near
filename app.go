@@ -609,6 +609,31 @@ func (a *App) pop() {
 
 func (a *App) top() Dialog { return a.dialogs[len(a.dialogs)-1] }
 
+// lift moves a dialog that is already open to the top of the stack and
+// reports whether it was open. The dialogs that were above it stay open
+// below it: one of them may be an editor with unsaved changes.
+func (a *App) lift(d Dialog) bool {
+	for i, x := range a.dialogs {
+		if x == d {
+			a.dialogs = append(append(a.dialogs[:i:i], a.dialogs[i+1:]...), d)
+			return true
+		}
+	}
+	return false
+}
+
+// remove closes a dialog wherever it is in the stack. Something that
+// finishes on its own (a transfer) cannot assume its box is on top: a
+// summoned search may have been opened over it.
+func (a *App) remove(d Dialog) {
+	for i, x := range a.dialogs {
+		if x == d {
+			a.dialogs = append(a.dialogs[:i:i], a.dialogs[i+1:]...)
+			return
+		}
+	}
+}
+
 func (a *App) setStatus(s string) { a.status, a.statusErr = s, false }
 
 func (a *App) setErr(err error) {

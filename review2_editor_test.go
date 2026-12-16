@@ -203,3 +203,43 @@ func TestWriteFileSafelyRespectsReadOnly(t *testing.T) {
 		t.Fatalf("contents %q", got)
 	}
 }
+
+// The part of "Replace all" that goes around: matches before the starting
+// point, some on the starting row itself, with a replacement of another
+// length moving the starting point while the matches ahead of it are
+// replaced. Each match is replaced exactly once.
+func TestReplaceAllGoesAroundOnce(t *testing.T) {
+	for _, c := range []struct {
+		text, find, repl string
+		row, col         int
+		want             string
+	}{
+		// Start on the second "ab" of the middle row.
+		{"ab ab\nab ab ab\nab\n", "ab", "xyz", 1, 3, "xyz xyz\nxyz xyz xyz\nxyz\n"},
+		{"ab ab\nab ab ab\nab\n", "ab", "", 1, 3, " \n  \n\n"},
+		// A replacement that spans lines, so the starting row moves down.
+		{"ab ab\nab ab\n", "ab", "1\n2", 1, 3, "1\n2 1\n2\n1\n2 1\n2\n"},
+		// Starting in the middle of nothing: between two matches.
+		{"ab-ab-ab\n", "ab", "Q", 0, 2, "Q-Q-Q\n"},
+	} {
+		a, _ := testApp(t)
+		e, _ := editorOn(t, a, "r.txt", c.text)
+		e.row, e.col = c.row, c.col
+		e.selected = false
+		e.search, e.replace = c.find, c.repl
+		n := e.replaceAll()
+		if got := e.text(); got != c.want {
+			t.Errorf("%q -> %q from %d:%d in %q: got %q, want %q", c.find, c.repl, c.row, c.col, c.text, got, c.want)
+		}
+		if want := strings.Count(c.text, c.find); n != want {
+			t.Errorf("%q -> %q from %d:%d: %d replaced, want %d", c.find, c.repl, c.row, c.col, n, want)
+		}
+	}
+	// Nothing to look for replaces nothing.
+	a, _ := testApp(t)
+	e, _ := editorOn(t, a, "r.txt", "abc\n")
+	e.search, e.replace = "", "x"
+	if n := e.replaceAll(); n != 0 || e.text() != "abc\n" {
+		t.Fatalf("an empty search replaced %d: %q", n, e.text())
+	}
+}

@@ -321,3 +321,17 @@ func TestDeleteWithoutARecycleBinAsks(t *testing.T) {
 		t.Fatalf("status claims the %s: %q", trashName, a.status)
 	}
 }
+
+// A notes file that says null is no notes, not a nil map every writer
+// panics on.
+func TestNotesFileHoldingNull(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".near-notes"), []byte("null"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	notes, err := readNotes(dir, ".near-notes")
+	if err != nil || notes == nil {
+		t.Fatalf("readNotes = %v, %v", notes, err)
+	}
+	notes["x"] = "y" // what the writers do
+}

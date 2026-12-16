@@ -85,3 +85,24 @@ func TestCompareFoldersKindsAndContent(t *testing.T) {
 		t.Fatalf("by time, the newer one is marked: %v / %v", lt.Selected, rt.Selected)
 	}
 }
+
+// Many lines inserted into a file, or removed from it, are an exact diff,
+// not one "too different to align": after the common start and end, one
+// side has nothing left.
+func TestDiffOfALargeInsertionIsExact(t *testing.T) {
+	a := []string{"head", "tail"}
+	b := []string{"head"}
+	for i := 0; i < diffMaxD+1000; i++ {
+		b = append(b, fmt.Sprintf("new %d", i))
+	}
+	b = append(b, "tail")
+	for _, c := range []struct{ l, r []string }{{a, b}, {b, a}} {
+		ops, exact := myersDiffMax(c.l, c.r, diffMaxD)
+		if !exact {
+			t.Fatal("a plain insertion or removal was reported as too different")
+		}
+		if got := applyOps(c.l, c.r, ops); strings.Join(got, "\n") != strings.Join(c.r, "\n") {
+			t.Fatal("the edit script does not turn the left file into the right one")
+		}
+	}
+}

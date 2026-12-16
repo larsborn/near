@@ -203,8 +203,9 @@ func readDesktopFile(path, mt string) (desktopApp, bool) {
 }
 
 // appleScriptString escapes s for use between double quotes in AppleScript.
-// The backslash comes first: escaping only the quote let a name ending in a
-// backslash close the string and continue as script.
+// The backslash is doubled too: escaping only the quote let a name ending
+// in a backslash close the string and continue as script. One Replacer
+// pass, so the backslash added before a quote is not doubled again.
 func appleScriptString(s string) string {
-	return strings.NewReplacer(`\`, `\`, `"`, `\"`).Replace(s)
+	return strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s)
 }

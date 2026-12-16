@@ -163,3 +163,47 @@ func TestRenameStillWorks(t *testing.T) {
 		t.Error("the case change did not take")
 	}
 }
+
+// Where there is no Recycle Bin, Overwrite says it deletes for good, and
+// does that, instead of promising the bin while the shell deletes anyway.
+func TestRenameOverwriteWithoutARecycleBin(t *testing.T) {
+	a, data := testApp(t)
+	old := trashAvailable
+	trashAvailable = func(string) bool { return false }
+	defer func() { trashAvailable = old }()
+	a.cfg.DeleteToTrash = true
+	a.tab().SetCursorOn("file1.txt")
+	key(a, "Shift+F6")
+	a.top().(*InputDialog).Edit.Set("file2.txt")
+	key(a, "Enter")
+	if txt := screenText(a); !strings.Contains(txt, "Overwrite deletes the entry in the way for good.") {
+		t.Fatalf("the box should say the entry is deleted for good:\n%s", txt)
+	}
+	key(a, "Right")
+	key(a, "Enter")
+	if got, err := os.ReadFile(filepath.Join(data, "file2.txt")); err != nil || string(got) != "hello file1.txt" {
+		t.Fatalf("file2.txt holds %q (%v)", got, err)
+	}
+}
+
+// A read-only file in the way is replaced too: Windows refuses to rename
+// onto one, which deleting it first used to get round.
+func TestRenameOverwriteReadOnly(t *testing.T) {
+	a, data := testApp(t)
+	a.cfg.DeleteToTrash = false
+	if err := os.Chmod(filepath.Join(data, "file2.txt"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	a.tab().SetCursorOn("file1.txt")
+	key(a, "Shift+F6")
+	a.top().(*InputDialog).Edit.Set("file2.txt")
+	key(a, "Enter")
+	key(a, "Right")
+	key(a, "Enter")
+	if got, err := os.ReadFile(filepath.Join(data, "file2.txt")); err != nil || string(got) != "hello file1.txt" {
+		t.Fatalf("file2.txt holds %q (%v), status %q", got, err, a.status)
+	}
+	if _, err := os.Stat(filepath.Join(data, "file1.txt")); !os.IsNotExist(err) {
+		t.Errorf("file1.txt should be gone, stat says %v", err)
+	}
+}

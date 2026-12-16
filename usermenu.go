@@ -534,18 +534,24 @@ func (a *App) runMenuItem(it MenuItem) {
 	a.askPrompts(it.Command, it.Title, func(cmd string) {
 		it.Command = cmd
 		t := a.tab()
+		// Inside an archive the entries are not files on disk, so a command
+		// that names them has nothing to work on; one that does not runs in
+		// the directory holding the archive (t.Path is the archive itself).
+		if (usesFileSymbols(cmd) || strings.Contains(cmd, "!@!")) && a.inArchive("a menu command on archive entries") {
+			return
+		}
 		targets := t.Targets()
 		listFile := ""
 		if strings.Contains(cmd, "!@!") {
 			var err error
-			if listFile, err = a.newListFile(t.Path, targets); err != nil {
+			if listFile, err = a.newListFile(t.diskDir(), targets); err != nil {
 				a.setErr(err)
 				return
 			}
 		}
 		line := a.menuCommandLine(it, targets, listFile)
 		run := func() {
-			cwd := t.Path
+			cwd := t.diskDir()
 			if it.Cwd != "" {
 				cwd = a.expandPlaceholders(it.Cwd)
 			}

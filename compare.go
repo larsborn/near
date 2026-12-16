@@ -337,8 +337,18 @@ func myersDiffMax(a, b []string, maxD int) (ops []diffOp, exact bool) {
 func myersMiddle(a, b []string, maxD int) ([]diffOp, bool) {
 	n, m := len(a), len(b)
 	max := n + m
-	if max == 0 {
-		return nil, true
+	if n == 0 || m == 0 {
+		// Only added or only removed lines: that is the exact, minimal
+		// script however many there are, and needs no search (which would
+		// give up past maxD and call a plain insertion too different).
+		ops := make([]diffOp, 0, max)
+		for i := range a {
+			ops = append(ops, diffOp{'-', i, 0})
+		}
+		for j := range b {
+			ops = append(ops, diffOp{'+', n, j})
+		}
+		return ops, true
 	}
 	v := make([]int32, 2*max+2)
 	idx := func(k int) int { return k + max }

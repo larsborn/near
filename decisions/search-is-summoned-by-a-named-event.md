@@ -30,6 +30,9 @@ the event of that window's process, and runs `near -search` when there is no win
   That is all the event can do, so it has the default security.
 - A lost event (full tcell queue) is not retried; the hotkey is pressed again.
 - A search opened over another dialog leaves that dialog underneath; Esc returns to it.
+  A search that is already open somewhere in the stack is lifted to the top instead of a
+  second one being opened (`App.lift`), and a transfer's progress box closes itself
+  wherever it is in the stack (`App.remove`) — added 2026-12-16 after the review of that day.
 - `ahk_exe near.exe` finds NEAR only in its own console window (conhost reports the
   console program as the window's process). Inside Windows Terminal the window belongs
   to the terminal and the script would start a second NEAR; not handled.

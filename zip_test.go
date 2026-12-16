@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -190,5 +191,32 @@ func TestZipIsReadOnly(t *testing.T) {
 	// The listing inside is still there.
 	if got := strings.Join(names(a.tab()), " "); got != ".. docs empty readme.txt" {
 		t.Fatalf("listing after the refusals: %q", got)
+	}
+}
+
+// A menu command inside an archive runs in the directory holding the
+// archive, and one that names entries is refused: they are not on disk.
+func TestZipMenuCommand(t *testing.T) {
+	a, data, _ := zipApp(t)
+	a.tab().SetCursorOn("bundle.zip")
+	key(a, "Enter")
+	a.tab().SetCursorOn("readme.txt")
+	pwd := "pwd"
+	if runtime.GOOS == "windows" {
+		pwd = "cd"
+	}
+	a.draw()
+	a.runMenuItem(MenuItem{Title: "Where", Command: pwd})
+	waitCommand(t, a)
+	if a.statusErr {
+		t.Fatalf("a command naming no entry should run: %q", a.status)
+	}
+	if s := a.console.Text(); !strings.Contains(s, data) {
+		t.Fatalf("it should run in %s, the console says:\n%s", data, s)
+	}
+	a.status, a.statusErr = "", false
+	a.runMenuItem(MenuItem{Title: "Show", Command: "echo {file}"})
+	if !a.statusErr || a.running != nil || len(a.cmdQueue) > 0 {
+		t.Fatalf("a command naming archive entries should be refused, status %q", a.status)
 	}
 }

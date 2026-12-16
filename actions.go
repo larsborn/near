@@ -289,7 +289,7 @@ func (a *App) renameCurrent() {
 				// not what anyone means by renaming a file.
 				buttons = []string{"OK"}
 				lines = append(lines, "", "A directory of that name is in the way; nothing was renamed.")
-			case a.cfg.DeleteToTrash:
+			case a.renameUsesTrash(dir):
 				lines = append(lines, "", "Overwrite moves the entry in the way to the "+trashName+" first.")
 			default:
 				lines = append(lines, "", "Overwrite deletes the entry in the way for good.")
@@ -313,9 +313,40 @@ func (a *App) renameCurrent() {
 // renameMany is built never to clobber, so the entry in the way is
 // removed first — to the Recycle Bin when deletes go there, which is what
 // makes overwriting by rename recoverable.
+// renameUsesTrash says whether overwriting by a rename in dir puts the
+// entry in the way into the Recycle Bin. Where there is none the shell would
+// delete it for good while the box promised the bin, so it is the permanent
+// way there, and the box says so
+// (decisions/no-recycle-bin-means-a-permanent-delete-that-asks.md).
+func (a *App) renameUsesTrash(dir string) bool {
+	return a.cfg.DeleteToTrash && trashAvailable(dir)
+}
+
+// renameReplacing renames src onto an existing file dst in one step. Windows
+// refuses to replace a read-only file, which deleting it first used to get
+// round; the attribute is cleared for the attempt and put back if it fails.
+func renameReplacing(src, dst string) error {
+	err := os.Rename(src, dst)
+	if err == nil {
+		return nil
+	}
+	fi, serr := os.Lstat(dst)
+	if serr != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o200 != 0 {
+		return err
+	}
+	if os.Chmod(dst, fi.Mode().Perm()|0o200) != nil {
+		return err
+	}
+	if err := os.Rename(src, dst); err != nil {
+		_ = os.Chmod(dst, fi.Mode().Perm())
+		return err
+	}
+	return nil
+}
+
 func (a *App) renameOver(t *Tab, dir, old, name string) {
 	victim := absPath(filepath.Join(dir, name))
-	if a.cfg.DeleteToTrash {
+	if a.renameUsesTrash(dir) {
 		if err := trashPaths([]string{victim}); err != nil {
 			a.setErr(fmt.Errorf("%s could not go to the %s: %v", name, trashName, err))
 			return
@@ -328,7 +359,7 @@ func (a *App) renameOver(t *Tab, dir, old, name string) {
 		// Without the Recycle Bin the rename itself replaces the file, in
 		// one step. Deleting first lost it whenever the rename then
 		// failed.
-		if err := os.Rename(filepath.Join(dir, old), victim); err != nil {
+		if err := renameReplacing(filepath.Join(dir, old), victim); err != nil {
 			a.setErr(err)
 			return
 		}

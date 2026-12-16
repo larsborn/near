@@ -888,6 +888,9 @@ func (e *Editor) HandleKey(a *App, ev *tcell.EventKey) {
 		if s := a.pasteText(); s != "" {
 			e.insert(s, false)
 		} else {
+			// The answer is for the editor, not for an input box that asked
+			// earlier and never got one.
+			a.clipTarget = nil
 			a.screen.GetClipboard()
 		}
 	case "Ctrl+D":

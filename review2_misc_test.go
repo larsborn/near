@@ -186,3 +186,19 @@ func TestTerminalClipboardReachesADialog(t *testing.T) {
 		t.Fatalf("the box holds %q", got)
 	}
 }
+
+// An input box that asked the terminal and never got an answer does not
+// take the answer meant for a later paste in the editor.
+func TestTerminalClipboardGoesToTheLastAsker(t *testing.T) {
+	a, _ := testApp(t)
+	a.readClip = nil
+	key(a, "F7")
+	key(a, "Ctrl+V") // no answer comes
+	key(a, "Esc")
+	e, _ := editorOn(t, a, "paste.txt", "")
+	key(a, "Ctrl+V")
+	a.handleEvent(tcell.NewEventClipboard([]byte("for the editor")))
+	if got := e.text(); !strings.Contains(got, "for the editor") {
+		t.Fatalf("the editor holds %q; the answer went to the closed box", got)
+	}
+}
