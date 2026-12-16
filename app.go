@@ -396,6 +396,8 @@ func (a *App) dispatch(ev tcell.Event) {
 		releaseMemory() // give the build's peak back to the system
 	case *EventIndexChanged, *EventIndexProgress:
 		// The index was updated by the watcher or is being built; redraw picks it up.
+	case *EventSummon:
+		a.summonSearch()
 	case *EventInterrupt:
 		// Ctrl+C delivered as a console control event: same as the key.
 		if a.running != nil {

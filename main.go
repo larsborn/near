@@ -14,6 +14,7 @@ var version = "dev"
 func main() {
 	cfgPath := flag.String("config", "", "config file (default: <user config dir>/near/config.toml)")
 	reindex := flag.Bool("reindex", false, "rebuild the file name search index at startup")
+	search := flag.Bool("search", false, "open the search dialog at start-up (for a global hotkey)")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	showDefaults := flag.Bool("defaults", false, "print the default config file and exit")
 	openPath := flag.String("open", "", "open one file with its associated program and exit;\nNEAR uses this for itself to keep the launched program off its console")
@@ -64,6 +65,7 @@ func main() {
 	}
 	startMenuKeyWatcher(screen)
 	watchInterrupts(screen)
+	watchSummon(screen)
 	defer func() {
 		if r := recover(); r != nil {
 			// The history of this session is worth keeping even so; it
@@ -86,6 +88,9 @@ func main() {
 	app.setup(left, right)
 	releaseMemory() // hand back what starting up threw away, see memory.go
 	app.startIndex()
+	if *search {
+		app.summonSearch()
+	}
 	app.run()
 	screen.Fini()
 	cleanZipTemp() // the copies taken out of archives to be looked at

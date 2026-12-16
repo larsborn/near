@@ -294,6 +294,11 @@ queued (`SearchDialog.dirty` + `HasPendingEvent`).
 - Ctrl+Enter only arrives as a distinct key on terminals with modifyOtherKeys/kitty/win32-input
   support (tcell enables them); Ctrl+J is the bound fallback.
 - Build artifacts `near.exe`, `near-linux-*` live in the repo root and are git-ignored.
+- The search can be asked for from outside: on Windows each process owns the named event
+  `Local\NEAR-search-<pid>` (`summon_windows.go`), setting it posts `EventSummon` →
+  `summonSearch`, and `near -search` starts with the dialog open. The global hotkey itself
+  is not NEAR's; it is in the user's AutoHotkey script
+  (`decisions/search-is-summoned-by-a-named-event.md`).
 - A GUI program launched from NEAR on Windows can call `AttachConsole(ATTACH_PARENT_PROCESS)`
   and write over the drawn screen (Electron does). `osOpen` therefore goes through a detached
   `near -open <path>` helper with no console of its own (`platform_windows.go`,

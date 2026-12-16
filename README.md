@@ -307,8 +307,34 @@ near                      # restores the last session, or cwd left and $HOME rig
 near /srv/data ~/projects # explicit left and right directories
 near -config ./my.toml    # alternative config file
 near -reindex             # force a rebuild of the search index at start
+near -search              # start with the search dialog open
 near -defaults            # print the default config to stdout
 near -version
+```
+
+### The search on a global hotkey (Windows)
+
+A running NEAR can be asked for its search dialog from outside: each process
+creates the named event `Local\NEAR-search-<pid>`, and setting it opens the
+dialog over whatever is on screen. A hotkey tool activates the window, sets
+the event, and starts `near -search` when no NEAR is running. In AutoHotkey 1.1,
+for NEAR in its own console window:
+
+```autohotkey
+^!Space::
+    WinGet, id, ID, ahk_exe near.exe
+    if (!id) {
+        Run, "C:\path\to\near.exe" -search
+        return
+    }
+    WinGet, pid, PID, ahk_id %id%
+    WinActivate, ahk_id %id%
+    h := DllCall("OpenEvent", "UInt", 0x2, "Int", 0, "Str", "Local\NEAR-search-" . pid, "Ptr")
+    if (h) {
+        DllCall("SetEvent", "Ptr", h)
+        DllCall("CloseHandle", "Ptr", h)
+    }
+return
 ```
 
 ## Configuration
