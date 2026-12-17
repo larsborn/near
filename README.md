@@ -46,7 +46,11 @@ FAR Manager. One static binary; runs on Linux, macOS and Windows.
   cut in Explorer are pasted as files instead when the command line is empty:
   `Ctrl+V` copies them into the active panel's directory (moves them, after a
   Cut, and empties the clipboard as Explorer does), with the same progress
-  box and "Destination exists" question as `F5`.
+  box and "Destination exists" question as `F5`. The other way round,
+  `Ctrl+C` / `Ctrl+X` on an empty command line put the selected entries on the
+  clipboard as Explorer's Copy / Cut do, to be pasted in Explorer (or back in
+  NEAR); with text on the line they keep their meaning (copy the marked text,
+  `history_next`).
 - **Console view.** A command run from the command line has its output
   captured, coloured, into a console shown while it runs; the prompt returns
   when it has terminated. As in FAR, the panels come back afterwards if they

@@ -43,20 +43,21 @@ type App struct {
 	cmd               *LineEdit // the command line at the bottom
 	history           []string  // command history, oldest first
 	histPos           int
-	dirHistory        []string                 // directories visited, oldest first
-	fileHistory       []string                 // files viewed, edited or opened, oldest first
-	hidden            [2]bool                  // individual panels hidden (Ctrl+F1 / Ctrl+P)
-	hideAll           bool                     // both panels hidden (Ctrl+O)
-	heights           [2]int                   // rows taken off a panel's height (Ctrl+Up/Down), 0 = full
-	split             int                      // shift of the divider from the middle (Ctrl+Left/Right)
-	clipboard         string                   // last text copied inside NEAR
-	readClip          func() (string, bool)    // system clipboard reader; nil in tests
-	readClipFiles     func() (clipFiles, bool) // files copied/cut in Explorer; nil in tests
-	emptyClip         func(seq uintptr)        // empties the clipboard after a pasted Cut
-	tabPending        string                   // command line text at an ambiguous Tab; a second Tab lists
-	lastFind          findSpec                 // what the Find file dialog asked for last time
-	lastContentSearch string                   // text last looked for inside files (Find file, viewer)
-	console           *Console                 // output of commands run from the command line
+	dirHistory        []string                  // directories visited, oldest first
+	fileHistory       []string                  // files viewed, edited or opened, oldest first
+	hidden            [2]bool                   // individual panels hidden (Ctrl+F1 / Ctrl+P)
+	hideAll           bool                      // both panels hidden (Ctrl+O)
+	heights           [2]int                    // rows taken off a panel's height (Ctrl+Up/Down), 0 = full
+	split             int                       // shift of the divider from the middle (Ctrl+Left/Right)
+	clipboard         string                    // last text copied inside NEAR
+	readClip          func() (string, bool)     // system clipboard reader; nil in tests
+	readClipFiles     func() (clipFiles, bool)  // files copied/cut in Explorer; nil in tests
+	emptyClip         func(seq uintptr)         // empties the clipboard after a pasted Cut
+	writeClipFiles    func([]string, bool) bool // puts files on the clipboard (Copy/Cut); nil in tests
+	tabPending        string                    // command line text at an ambiguous Tab; a second Tab lists
+	lastFind          findSpec                  // what the Find file dialog asked for last time
+	lastContentSearch string                    // text last looked for inside files (Find file, viewer)
+	console           *Console                  // output of commands run from the command line
 	running           *exec.Cmd
 	runStart          time.Time
 	restorePanels     bool // panels were visible before the command: show them again when it ends
@@ -156,7 +157,8 @@ func (a *App) resizePanels(which, delta int) {
 
 func newApp(cfg *Config, s tcell.Screen) *App {
 	a := &App{screen: s, cfg: cfg, showHidden: cfg.ShowHidden, cmd: newLineEdit(""), readClip: readClipboard,
-		readClipFiles: readClipboardFiles, emptyClip: emptyClipboardIfUnchanged}
+		readClipFiles: readClipboardFiles, emptyClip: emptyClipboardIfUnchanged,
+		writeClipFiles: writeClipboardFiles}
 	a.theme = themeByName(cfg.Theme)
 	a.keymap = buildKeymap(cfg)
 	a.index = newIndex()
@@ -596,6 +598,13 @@ func (a *App) handleKey(ev *tcell.EventKey) {
 		}
 		a.cmd.HandleKey(ev, a)
 		a.histPos = len(a.history)
+		return
+	}
+	// The other way round: Ctrl+C / Ctrl+X put the entries on the clipboard
+	// for Explorer. Only on an empty line: with text, Ctrl+C copies that
+	// and Ctrl+X steps the history (history_next).
+	if !typing && !a.hideAll && (name == "Ctrl+C" || name == "Ctrl+X") {
+		a.filesToClipboard(name == "Ctrl+X")
 		return
 	}
 	if !bound {

@@ -111,6 +111,46 @@ func (a *App) pasteFiles() bool {
 	return true
 }
 
+// filesToClipboard is Ctrl+C / Ctrl+X on the panels: the selected entries
+// (or the one under the cursor) are put on the system clipboard as files,
+// as Explorer's Copy or Cut does, to be pasted in Explorer — which moves
+// them after a Cut — or back in NEAR with Ctrl+V.
+func (a *App) filesToClipboard(cut bool) {
+	what := "copying"
+	if cut {
+		what = "cutting"
+	}
+	if a.inArchive(what + " to the clipboard") {
+		return
+	}
+	t := a.tab()
+	targets := t.Targets()
+	if len(targets) == 0 {
+		return
+	}
+	paths := make([]string, len(targets))
+	for i, e := range targets {
+		paths[i] = filepath.Join(t.Path, e.Name)
+	}
+	if a.writeClipFiles == nil || !a.writeClipFiles(paths, cut) {
+		if runtime.GOOS != "windows" {
+			a.setErr(fmt.Errorf("files can be put on the clipboard only on Windows so far"))
+		} else {
+			a.setErr(fmt.Errorf("the clipboard could not be written"))
+		}
+		return
+	}
+	n, it := plural(len(paths), "entry"), "them"
+	if len(paths) == 1 {
+		n, it = filepath.Base(paths[0]), "it"
+	}
+	if cut {
+		a.setStatus(n + " cut to the clipboard: pasting moves " + it)
+	} else {
+		a.setStatus(n + " copied to the clipboard")
+	}
+}
+
 // firstLine returns text up to the first line break, without a carriage
 // return, for pasting into single-line inputs.
 func firstLine(s string) string {

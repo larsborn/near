@@ -17,6 +17,8 @@ func readClipboardFiles() (clipFiles, bool) { return clipFiles{}, false }
 
 func emptyClipboardIfUnchanged(seq uintptr) {}
 
+func writeClipboardFiles(paths []string, move bool) bool { return false }
+
 // readClipboard returns the system clipboard's text through a helper
 // program (pbpaste, wl-paste, xclip or xsel), if one is available.
 func readClipboard() (string, bool) {

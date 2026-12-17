@@ -144,6 +144,100 @@ func TestCtrlVPastesTextWhereFilesDoNotGo(t *testing.T) {
 	}
 }
 
+// fakeClipWriter records what Ctrl+C / Ctrl+X put on the clipboard.
+type fakeClipWriter struct {
+	paths []string
+	move  bool
+	calls int
+}
+
+func (w *fakeClipWriter) write(paths []string, move bool) bool {
+	w.paths, w.move = paths, move
+	w.calls++
+	return true
+}
+
+// Ctrl+C on an empty command line puts the selection on the clipboard as
+// files, Ctrl+X does the same as a Cut; nothing is moved until a paste.
+func TestCtrlCAndCtrlXPutFilesOnTheClipboard(t *testing.T) {
+	a, data := testApp(t)
+	w := &fakeClipWriter{}
+	a.writeClipFiles = w.write
+	a.tab().Selected = map[string]bool{"file1.txt": true, "alpha": true}
+
+	key(a, "Ctrl+C")
+	want := []string{filepath.Join(data, "alpha"), filepath.Join(data, "file1.txt")}
+	if w.calls != 1 || w.move || strings.Join(w.paths, "|") != strings.Join(want, "|") {
+		t.Fatalf("Ctrl+C put %q (move %v, %d calls), want %q", w.paths, w.move, w.calls, want)
+	}
+	if !strings.Contains(a.status, "2 entries copied") {
+		t.Errorf("status %q", a.status)
+	}
+
+	a.tab().Selected = map[string]bool{}
+	a.tab().SetCursorOn("photo.jpg")
+	key(a, "Ctrl+X")
+	if w.calls != 2 || !w.move || len(w.paths) != 1 || w.paths[0] != filepath.Join(data, "photo.jpg") {
+		t.Fatalf("Ctrl+X put %q (move %v)", w.paths, w.move)
+	}
+	if !strings.Contains(a.status, "photo.jpg cut") {
+		t.Errorf("status %q", a.status)
+	}
+	if _, err := os.Stat(filepath.Join(data, "photo.jpg")); err != nil {
+		t.Errorf("a cut moved or removed the file before any paste: %v", err)
+	}
+}
+
+// With text on the command line Ctrl+C copies that text and Ctrl+X steps
+// the history; in the console view neither touches the panels.
+func TestCtrlCAndCtrlXLeaveTypingAlone(t *testing.T) {
+	a, _ := testApp(t)
+	w := &fakeClipWriter{}
+	a.writeClipFiles = w.write
+	typeText(a, "echo hi")
+	key(a, "Shift+Home")
+	key(a, "Ctrl+C")
+	if a.clipboard != "echo hi" {
+		t.Errorf("Ctrl+C with text copied %q", a.clipboard)
+	}
+	a.history = []string{"older"}
+	a.histPos = 0
+	key(a, "Ctrl+X") // history_next from the only entry: back to an empty line
+	if a.cmd.String() == "echo hi" {
+		t.Errorf("Ctrl+X with text did not step the history")
+	}
+	a.cmd.Set("")
+	a.hideAll = true
+	key(a, "Ctrl+C")
+	key(a, "Ctrl+X")
+	if w.calls != 0 {
+		t.Fatalf("files went to the clipboard %d times, want none", w.calls)
+	}
+}
+
+// Files cut in NEAR are moved by Ctrl+V in NEAR too, wherever the panel is.
+func TestCutInNearPasteInNear(t *testing.T) {
+	a, data := testApp(t)
+	var held clipFiles
+	a.writeClipFiles = func(p []string, move bool) bool { held = clipFiles{paths: p, move: move}; return true }
+	a.readClipFiles = func() (clipFiles, bool) { return held, len(held.paths) > 0 }
+	a.emptyClip = func(uintptr) { held = clipFiles{} }
+	a.tab().SetCursorOn("file2.txt")
+	key(a, "Ctrl+X")
+	a.navigate(a.tab(), filepath.Join(data, "beta"), "")
+	key(a, "Ctrl+V")
+	waitTransfers(t, a)
+	if _, err := os.Stat(filepath.Join(data, "beta", "file2.txt")); err != nil {
+		t.Fatalf("not moved: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(data, "file2.txt")); !os.IsNotExist(err) {
+		t.Errorf("still at the source: %v", err)
+	}
+	if len(held.paths) != 0 {
+		t.Error("the clipboard was not emptied after the cut was pasted")
+	}
+}
+
 func hasEntry(t *Tab, name string) bool {
 	for _, e := range t.Entries {
 		if e.Name == name {

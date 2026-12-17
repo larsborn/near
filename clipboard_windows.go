@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"time"
 	"unicode/utf16"
 	"unsafe"
@@ -149,6 +150,68 @@ func clipboardDWORD(f uintptr) (uint32, bool) {
 	}
 	defer globalUnlock.Call(h)
 	return *(*uint32)(*(*unsafe.Pointer)(unsafe.Pointer(&p))), true
+}
+
+// writeClipboardFiles puts files on the clipboard the way Explorer's Copy
+// (move false) or Cut (move true) does, for pasting in Explorer or any
+// program that takes files: CF_HDROP, a DROPFILES header followed by the
+// NUL-separated UTF-16 paths and one more NUL, and "Preferred DropEffect".
+// It reports whether both got there.
+func writeClipboardFiles(paths []string, move bool) bool {
+	if len(paths) == 0 {
+		return false
+	}
+	const header = 20 // DROPFILES: pFiles, pt.x, pt.y, fNC, fWide
+	var names []uint16
+	for _, p := range paths {
+		u, err := windows.UTF16FromString(p) // with its NUL
+		if err != nil {
+			return false
+		}
+		names = append(names, u...)
+	}
+	names = append(names, 0)
+	drop := make([]byte, header+2*len(names))
+	binary.LittleEndian.PutUint32(drop[0:], header)
+	binary.LittleEndian.PutUint32(drop[16:], 1) // wide names
+	for i, c := range names {
+		binary.LittleEndian.PutUint16(drop[header+2*i:], c)
+	}
+	effect := uint32(5) // DROPEFFECT_COPY | DROPEFFECT_LINK, as Explorer's Copy
+	if move {
+		effect = dropEffectMove
+	}
+	eff := binary.LittleEndian.AppendUint32(nil, effect)
+	f := preferredDropEffect()
+	if f == 0 {
+		return false
+	}
+	if !openClipboardWaiting() {
+		return false
+	}
+	defer closeClipboard.Call()
+	emptyClipboard.Call()
+	return setClipboardBytes(cfHDrop, drop) && setClipboardBytes(f, eff)
+}
+
+// setClipboardBytes hands data in format f to the open clipboard.
+func setClipboardBytes(f uintptr, data []byte) bool {
+	h, _, _ := globalAlloc.Call(gmemMoveable, uintptr(len(data)))
+	if h == 0 {
+		return false
+	}
+	p, _, _ := globalLock.Call(h)
+	if p == 0 {
+		globalFree.Call(h)
+		return false
+	}
+	copy(unsafe.Slice((*byte)(*(*unsafe.Pointer)(unsafe.Pointer(&p))), len(data)), data)
+	globalUnlock.Call(h)
+	if r, _, _ := setClipboardData.Call(f, h); r == 0 {
+		globalFree.Call(h) // still ours when SetClipboardData failed
+		return false
+	}
+	return true // the system owns the memory now
 }
 
 // emptyClipboardIfUnchanged empties the clipboard after the files of a Cut

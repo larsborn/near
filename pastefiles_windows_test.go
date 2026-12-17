@@ -94,6 +94,35 @@ func TestClipboardFilesRoundTrip(t *testing.T) {
 	}
 }
 
+// What NEAR's Ctrl+C / Ctrl+X write is what Explorer writes: CF_HDROP with
+// the names intact, and the effect telling Copy from Cut.
+func TestWriteClipboardFiles(t *testing.T) {
+	before, had := readClipboard()
+	defer func() {
+		if had {
+			writeClipboard(before)
+		}
+	}()
+	paths := []string{`C:\Temp\grüße.txt`, `\\server\share\a dir`}
+	for _, move := range []bool{false, true} {
+		if !writeClipboardFiles(paths, move) {
+			t.Fatalf("writeClipboardFiles(move %v) failed", move)
+		}
+		cf, ok := readClipboardFiles()
+		if !ok || len(cf.paths) != 2 || cf.paths[0] != paths[0] || cf.paths[1] != paths[1] || cf.move != move {
+			t.Fatalf("move %v read back as %+v, %v", move, cf, ok)
+		}
+		if !openClipboardWaiting() {
+			t.Fatal("cannot open the clipboard")
+		}
+		eff, ok := clipboardDWORD(preferredDropEffect())
+		closeClipboard.Call()
+		if want := map[bool]uint32{false: 5, true: 2}[move]; !ok || eff != want {
+			t.Fatalf("Preferred DropEffect = %d, %v; want %d", eff, ok, want)
+		}
+	}
+}
+
 // A Cut published the way Explorer publishes it — an OLE data object on
 // the clipboard of another process, rendered only when asked for — is
 // moved by Ctrl+V, and the clipboard is emptied. Explorer's own Cut verb
