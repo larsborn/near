@@ -42,7 +42,11 @@ FAR Manager. One static binary; runs on Linux, macOS and Windows.
   shell. `Ctrl+E`/`Ctrl+X` step through the history. `Ctrl+V` (or
   `Shift+Insert`) pastes the first line of the system clipboard, read natively
   on Windows and through `pbpaste`, `wl-paste`, `xclip` or `xsel` elsewhere;
-  the same keys paste in dialogs and the editor.
+  the same keys paste in dialogs and the editor. On Windows, files copied or
+  cut in Explorer are pasted as files instead when the command line is empty:
+  `Ctrl+V` copies them into the active panel's directory (moves them, after a
+  Cut, and empties the clipboard as Explorer does), with the same progress
+  box and "Destination exists" question as `F5`.
 - **Console view.** A command run from the command line has its output
   captured, coloured, into a console shown while it runs; the prompt returns
   when it has terminated. As in FAR, the panels come back afterwards if they

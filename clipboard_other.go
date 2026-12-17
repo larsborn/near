@@ -11,6 +11,12 @@ import (
 // helper programs below take UTF-8 and need no special handling.
 func writeClipboard(text string) bool { return false }
 
+// readClipboardFiles: files on the clipboard are only understood on
+// Windows so far.
+func readClipboardFiles() (clipFiles, bool) { return clipFiles{}, false }
+
+func emptyClipboardIfUnchanged(seq uintptr) {}
+
 // readClipboard returns the system clipboard's text through a helper
 // program (pbpaste, wl-paste, xclip or xsel), if one is available.
 func readClipboard() (string, bool) {

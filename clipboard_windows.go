@@ -74,6 +74,97 @@ func openClipboardWaiting() bool {
 	return false
 }
 
+var (
+	dragQueryFile              = shell32.NewProc("DragQueryFileW")
+	registerClipboardFormat    = user32.NewProc("RegisterClipboardFormatW")
+	getClipboardSequenceNumber = user32.NewProc("GetClipboardSequenceNumber")
+	globalSize                 = kernel32.NewProc("GlobalSize")
+)
+
+const (
+	cfHDrop        = 15
+	dropEffectMove = 2
+)
+
+// readClipboardFiles returns the files on the clipboard (CF_HDROP), if
+// there are any. Explorer marks a Cut with the registered format
+// "Preferred DropEffect" holding DROPEFFECT_MOVE; a Copy holds
+// DROPEFFECT_COPY|DROPEFFECT_LINK, and a program that sets no effect at
+// all means a copy too.
+func readClipboardFiles() (clipFiles, bool) {
+	if !openClipboardWaiting() {
+		return clipFiles{}, false
+	}
+	defer closeClipboard.Call()
+	h, _, _ := getClipboardData.Call(cfHDrop)
+	if h == 0 {
+		return clipFiles{}, false
+	}
+	var cf clipFiles
+	n, _, _ := dragQueryFile.Call(h, 0xFFFFFFFF, 0, 0)
+	for i := uintptr(0); i < n; i++ {
+		size, _, _ := dragQueryFile.Call(h, i, 0, 0) // characters, without the NUL
+		if size == 0 {
+			continue
+		}
+		buf := make([]uint16, size+1)
+		got, _, _ := dragQueryFile.Call(h, i, uintptr(unsafe.Pointer(&buf[0])), size+1)
+		if got == 0 {
+			continue
+		}
+		cf.paths = append(cf.paths, windows.UTF16ToString(buf[:got]))
+	}
+	if len(cf.paths) == 0 {
+		return clipFiles{}, false
+	}
+	if f := preferredDropEffect(); f != 0 {
+		if eff, ok := clipboardDWORD(f); ok {
+			cf.move = eff&dropEffectMove != 0 && eff&1 == 0 // MOVE without COPY
+		}
+	}
+	cf.seq, _, _ = getClipboardSequenceNumber.Call()
+	return cf, true
+}
+
+// preferredDropEffect returns the id of the clipboard format
+// "Preferred DropEffect", 0 if it cannot be had.
+func preferredDropEffect() uintptr {
+	name, _ := windows.UTF16PtrFromString("Preferred DropEffect")
+	f, _, _ := registerClipboardFormat.Call(uintptr(unsafe.Pointer(name)))
+	return f
+}
+
+// clipboardDWORD reads a 4-byte value in format f from the open clipboard.
+func clipboardDWORD(f uintptr) (uint32, bool) {
+	h, _, _ := getClipboardData.Call(f)
+	if h == 0 {
+		return 0, false
+	}
+	if size, _, _ := globalSize.Call(h); size < 4 {
+		return 0, false
+	}
+	p, _, _ := globalLock.Call(h)
+	if p == 0 {
+		return 0, false
+	}
+	defer globalUnlock.Call(h)
+	return *(*uint32)(*(*unsafe.Pointer)(unsafe.Pointer(&p))), true
+}
+
+// emptyClipboardIfUnchanged empties the clipboard after the files of a Cut
+// were moved, as Explorer does: they are no longer where it says. Nothing
+// happens when something else was put on the clipboard since it was read.
+func emptyClipboardIfUnchanged(seq uintptr) {
+	if now, _, _ := getClipboardSequenceNumber.Call(); now != seq {
+		return
+	}
+	if !openClipboardWaiting() {
+		return
+	}
+	defer closeClipboard.Call()
+	emptyClipboard.Call()
+}
+
 // readClipboard returns the system clipboard's text, if it holds any.
 func readClipboard() (string, bool) {
 	if !openClipboardWaiting() {

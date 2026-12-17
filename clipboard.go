@@ -1,7 +1,9 @@
 package main
 
 import (
+	"fmt"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 )
@@ -52,6 +54,61 @@ func (a *App) pasteText() string {
 		}
 	}
 	return a.clipboard
+}
+
+// clipFiles is what a file manager's Copy or Cut (Explorer's) put on the
+// system clipboard.
+type clipFiles struct {
+	paths []string
+	move  bool    // Cut: the files are to be moved, and the clipboard emptied after
+	seq   uintptr // the clipboard's sequence number when it was read
+}
+
+// pasteFiles is Ctrl+V on the panels: files copied in Explorer are copied
+// into the active panel's directory, files cut there are moved, through
+// the transfer queue like F5 and F6 (progress box, "Destination exists").
+// After a move the clipboard is emptied, as Explorer does. It reports
+// whether the clipboard held files; when it did not, Ctrl+V pastes text.
+func (a *App) pasteFiles() bool {
+	if a.readClipFiles == nil {
+		return false
+	}
+	cf, ok := a.readClipFiles()
+	if !ok {
+		return false
+	}
+	if a.inArchive("pasting files") {
+		return true
+	}
+	dst := a.tab().Path
+	var srcs []transferSrc
+	var here []string
+	for _, p := range cf.paths {
+		if sameFile(filepath.Dir(p), dst) {
+			here = append(here, filepath.Base(p))
+			continue
+		}
+		srcs = append(srcs, transferSrc{path: p, name: p})
+	}
+	switch {
+	case len(here) > 0 && !cf.move:
+		// Explorer would make "name - Copy"; NEAR makes no names up.
+		a.setErr(fmt.Errorf("%s is already in this directory; nothing was pasted (Shift+F5 copies to a new name)", here[0]))
+		return true
+	case len(srcs) == 0:
+		a.setStatus("The cut files are already in this directory")
+		return true
+	}
+	a.transferPaths(srcs, dst, cf.move, copyOptions{Policy: "Ask", KeepTimes: true}, func(t *transfer) {
+		if cf.move {
+			t.after = func(err error) {
+				if err == nil && a.emptyClip != nil {
+					a.emptyClip(cf.seq)
+				}
+			}
+		}
+	})
+	return true
 }
 
 // firstLine returns text up to the first line break, without a carriage

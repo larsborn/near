@@ -24,9 +24,11 @@ type transfer struct {
 	jobs   []transferJob
 	flags  copyFlags
 	policy string
-	srcDir string
 	notes  string
 	cancel atomic.Bool
+	// after runs in the event loop once the transfer has finished, with
+	// its error (nil when everything was done); may be nil.
+	after func(err error)
 
 	mu         sync.Mutex
 	item, dst  string
@@ -362,6 +364,9 @@ func (a *App) transferDone(t *transfer) {
 		}
 	}
 	a.reloadAll()
+	if t.after != nil {
+		t.after(s.err)
+	}
 	switch {
 	case errors.Is(s.err, errCancelled):
 		a.setStatus(fmt.Sprintf("%s cancelled (%d entries done)", s.verb(), s.okCount))

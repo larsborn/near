@@ -131,9 +131,28 @@ func (a *App) copyOrMove(move bool) {
 // existingPolicies: "Ask" confirms when destinations exist, "Overwrite" and
 // "Skip" decide for all, "Only newer" overwrites when the source is newer.
 func (a *App) doCopyOrMove(tab *Tab, targets []Entry, dst string, move bool, opts copyOptions) {
+	srcs := make([]transferSrc, len(targets))
+	for i, e := range targets {
+		srcs[i] = transferSrc{path: filepath.Join(tab.Path, e.Name), name: e.Name}
+	}
+	a.transferPaths(srcs, dst, move, opts, func(t *transfer) {
+		if !opts.KeepSelection {
+			tab.Selected = map[string]bool{}
+		}
+	})
+}
+
+// transferSrc is one entry to copy or move: its full path, and the name it
+// is called by in messages (a search result's relative path, say).
+type transferSrc struct{ path, name string }
+
+// transferPaths is doCopyOrMove for entries given by path, which need not
+// share a directory (files pasted from Explorer). starting is called with
+// the transfer just before it is queued, and may be nil.
+func (a *App) transferPaths(srcs []transferSrc, dst string, move bool, opts copyOptions, starting func(*transfer)) {
 	policy := opts.Policy
 	dstIsDir := isDir(dst)
-	if len(targets) > 1 && !dstIsDir {
+	if len(srcs) > 1 && !dstIsDir {
 		a.confirm("Destination does not exist", []string{"Create directory " + fitRight(dst, 50) + "?"}, []string{"Create", "Cancel"}, func(r int) {
 			if r != 0 {
 				return
@@ -142,7 +161,7 @@ func (a *App) doCopyOrMove(tab *Tab, targets []Entry, dst string, move bool, opt
 				a.setErr(err)
 				return
 			}
-			a.doCopyOrMove(tab, targets, dst, move, opts)
+			a.transferPaths(srcs, dst, move, opts, starting)
 		})
 		return
 	}
@@ -150,19 +169,19 @@ func (a *App) doCopyOrMove(tab *Tab, targets []Entry, dst string, move bool, opt
 	type job struct{ src, dst, name string }
 	var jobs []job
 	var conflicts []conflict
-	for _, e := range targets {
-		src := filepath.Join(tab.Path, e.Name)
+	for _, s := range srcs {
+		src := s.path
 		d := dst
 		if dstIsDir {
 			// Search results are named by their relative path; copy the
 			// entry itself, not the directories above it.
-			d = filepath.Join(dst, filepath.Base(e.Name))
+			d = filepath.Join(dst, filepath.Base(src))
 		}
 		if di, err := os.Lstat(d); err == nil && !sameFile(src, d) {
 			si, _ := os.Lstat(src) // nil is fine: the box then shows what it can
 			conflicts = append(conflicts, conflict{name: filepath.Base(d), path: d, dst: di, src: si})
 		}
-		jobs = append(jobs, job{src, d, e.Name})
+		jobs = append(jobs, job{src, d, s.name})
 	}
 	// Search results from different directories can share a name, and
 	// would then be written to one destination, each over the one before:
@@ -178,12 +197,12 @@ func (a *App) doCopyOrMove(tab *Tab, targets []Entry, dst string, move bool, opt
 	}
 	run := func(overwriteAll bool) {
 		t := &transfer{move: move, flags: copyFlags{Overwrite: overwriteAll, Deref: opts.Deref, KeepTimes: opts.KeepTimes},
-			policy: policy, srcDir: tab.Path, notes: a.cfg.NotesFile}
+			policy: policy, notes: a.cfg.NotesFile}
 		for _, j := range jobs {
 			t.jobs = append(t.jobs, transferJob{src: j.src, dst: j.dst, name: j.name})
 		}
-		if !opts.KeepSelection {
-			tab.Selected = map[string]bool{}
+		if starting != nil {
+			starting(t)
 		}
 		a.startTransfer(t, opts.Background)
 	}
