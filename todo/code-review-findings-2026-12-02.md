@@ -148,11 +148,9 @@ a notes file holding `null`, two doc comments on the wrong declarations.
 
 ## Seen while testing, not understood
 - The Linux test binary, cross-compiled and run once on scavenger (`192.168.1.92`) on
-  2026-12-02, was killed with SIGKILL part of the way through, and
-  `TestSearchDialogExplainsItsState` failed before that (it drew "Loading the index…":
-  the test waits for `!Building()`, which is already true before the rebuild has started).
-  The same suite passes on the ubuntu CI runner. Not looked into further; the machine was
-  left alone. The scratch directory `/tmp/near-review` is still there.
+  2026-12-02, was killed with SIGKILL part of the way through. (The failure of
+  `TestSearchDialogExplainsItsState` seen before that, also on macOS CI on 2026-12-17, was
+  the test's race and is fixed.) Not looked into further; the machine was left alone. The scratch directory `/tmp/near-review` is still there.
 
 ## Acceptance
 Each item either fixed with a test that fails without the fix, shown not to be a bug, or

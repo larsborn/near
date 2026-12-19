@@ -298,11 +298,14 @@ func (a *App) ensureIndex() {
 	go func() {
 		defer guard()
 		err := ix.LoadCache()
-		ix.loading.Store(false)
 		if err != nil {
+			// Marked as rebuilding before it stops loading, so there is no
+			// moment in which the index looks idle and empty.
 			ix.RebuildAsync() // posts EventIndexDone itself
+			ix.loading.Store(false)
 			return
 		}
+		ix.loading.Store(false)
 		if watch {
 			ix.StartWatch()
 		}

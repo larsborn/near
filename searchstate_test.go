@@ -14,12 +14,19 @@ func TestSearchDialogExplainsItsState(t *testing.T) {
 	a.index.Configure(a.cfg, nil)
 	a.index.Build()
 	key(a, "Ctrl+F")
-	// showSearch starts a rebuild of an empty index; wait for it.
-	waitFor(t, "rebuild", func() bool { return !a.index.Building() })
-	a.draw()
-	if s := screenText(a); !strings.Contains(s, "Indexing failed:") || !strings.Contains(s, "and press Ctrl+R to rebuild the index.") {
-		t.Fatalf("missing failure explanation:\n%s", s)
-	}
+	// showSearch loads the cache in a goroutine, which fails and starts a
+	// rebuild. Waiting for !Building() was not enough: it is already true
+	// before that rebuild has started, while the dialog still says
+	// "Loading the index…" (failed this way on macOS CI and on Linux).
+	waitFor(t, "the failure explanation", func() bool {
+		pump(a)
+		if a.index.loading.Load() || a.index.rebuilding.Load() || a.index.Building() {
+			return false
+		}
+		a.draw()
+		s := screenText(a)
+		return strings.Contains(s, "Indexing failed:") && strings.Contains(s, "and press Ctrl+R to rebuild the index.")
+	})
 	key(a, "Esc")
 
 	a.cfg.SearchRoots = []string{a.tab().Path}

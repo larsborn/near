@@ -74,7 +74,8 @@ Windows resources (icon `assets/near.ico`, version info, manifest) are described
 `rsrc_windows_*.syso` files that `go build` links automatically. Regenerate after changing the
 icon or the metadata; `release.yml` regenerates them with the tag's version before building.
 
-CI (`.github/workflows/ci.yml`) runs gofmt/vet/tests on Linux, Windows and macOS and
+CI (`.github/workflows/ci.yml`) runs gofmt/vet/tests on Linux and Windows on every push (macOS
+only nightly and on demand, `macos.yml`: its runners are often unavailable) and
 cross-compiles every release target. A `v*` tag triggers `release.yml`, which builds archives
 for linux/darwin/windows/freebsd with `-X main.version=<tag>` and publishes them with
 `gh release create`. Releases are cut by tagging: `git tag -a v0.0.2 -m ... && git push --tags`.

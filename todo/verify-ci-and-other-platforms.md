@@ -26,6 +26,14 @@ bug in `syncDirs`, fixed with `finalPath`), on macos `TestConsoleShellRC` (`pwd`
 since `98076d3`. **Look at `gh run list` after every push**; a red run is not reported
 anywhere else.
 
+## Status 2026-12-19
+macOS no longer runs on every push but nightly (`.github/workflows/macos.yml`, only when
+main changed in the last day, and by hand with `gh workflow run macos.yml`): twice in five
+runs the macOS job never got a runner, was cancelled after 15 minutes and failed the run
+(`decisions/macos-ci-runs-nightly.md`). The other macOS failure then was
+`TestSearchDialogExplainsItsState`, a race in the test, fixed. Check the nightly runs with
+`gh run list --workflow macos.yml`.
+
 ## How to check
 ```
 gh run list --repo larsborn/near --limit 5

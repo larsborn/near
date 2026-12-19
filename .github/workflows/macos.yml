@@ -1,0 +1,46 @@
+name: macOS
+
+# Not on every push: GitHub-hosted macOS runners are often all taken, the
+# job then waits 15 minutes, is cancelled without running anything, and the
+# run counts as failed. Once a night, when main changed in the last day,
+# and by hand from the Actions tab.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  changed:
+    runs-on: ubuntu-latest
+    outputs:
+      recent: ${{ steps.check.outputs.recent }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        run: |
+          if [ "${{ github.event_name }}" = workflow_dispatch ]; then
+            echo recent=true >> "$GITHUB_OUTPUT"
+          elif [ $(( $(date +%s) - $(git log -1 --format=%ct) )) -lt 90000 ]; then
+            echo recent=true >> "$GITHUB_OUTPUT"
+          else
+            echo "main has not changed in the last day; nothing to test"
+            echo recent=false >> "$GITHUB_OUTPUT"
+          fi
+
+  test:
+    name: test (macos-latest)
+    needs: changed
+    if: needs.changed.outputs.recent == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: vet
+        run: go vet ./...
+      - name: test
+        run: go test ./...
+      - name: build
+        run: go build -o near .
