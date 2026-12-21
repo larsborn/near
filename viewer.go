@@ -247,6 +247,21 @@ func (v *Viewer) HandleKey(a *App, ev *tcell.EventKey) {
 	}
 }
 
+// HandleMouse: the wheel scrolls, sideways too when lines are not wrapped.
+func (v *Viewer) HandleMouse(a *App, ev *tcell.EventMouse) {
+	dy, dx := wheelDelta(ev)
+	maxTop := v.maxTop(a)
+	if dy < 0 {
+		v.Top = clampInt(v.Top+dy, 0, maxTop)
+	} else if dy > 0 {
+		// As with Down: not back up from a line a search put at the top.
+		v.Top = clampInt(v.Top+dy, 0, maxInt(maxTop, v.Top))
+	}
+	if !v.Wrap {
+		v.Left = maxInt(0, v.Left+dx)
+	}
+}
+
 // wrapText splits a line into rows of at most w cells; with words set it
 // breaks after the last space that fits.
 func wrapText(line string, w int, words bool) []string {

@@ -304,6 +304,12 @@ func (d *MassRenameDialog) HandleKey(a *App, ev *tcell.EventKey) {
 	}
 }
 
+// HandleMouse: the wheel scrolls the preview.
+func (d *MassRenameDialog) HandleMouse(a *App, ev *tcell.EventMouse) {
+	dy, _ := wheelDelta(ev)
+	d.top = clampInt(d.top+dy, 0, maxInt(0, len(d.pairs)-d.previewRows(a)))
+}
+
 func (d *MassRenameDialog) field() *LineEdit {
 	return []*LineEdit{d.find, d.repl, d.start, d.stp, d.pad}[d.focus]
 }

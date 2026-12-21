@@ -474,6 +474,13 @@ func (v *DiffViewer) HandleKey(a *App, ev *tcell.EventKey) {
 	}
 }
 
+// HandleMouse: the wheel scrolls both sides, sideways too.
+func (v *DiffViewer) HandleMouse(a *App, ev *tcell.EventMouse) {
+	dy, dx := wheelDelta(ev)
+	v.top = clampInt(v.top+dy, 0, maxInt(0, len(v.rows)-v.rowsVisible(a)))
+	v.off = maxInt(0, v.off+dx)
+}
+
 func (v *DiffViewer) Draw(a *App) {
 	th := a.theme
 	a.fill(0, 0, a.w, a.h, th.Viewer)

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -19,10 +20,14 @@ import (
 type Editor struct {
 	path      string
 	lines     [][]rune
-	row, col  int // cursor (rune index)
-	wantCol   int // preferred column when moving vertically
-	top       int // first visible line
-	left      int // first visible display column
+	row, col  int       // cursor (rune index)
+	wantCol   int       // preferred column when moving vertically
+	top       int       // first visible line
+	left      int       // first visible display column
+	free      bool      // the wheel moved the view away from the cursor; the next key or click brings it back
+	dragging  bool      // the left button went down on the text and has not been pressed elsewhere since
+	clickTime time.Time // the last click on the text, for telling a double click
+	clickPos  [2]int
 	anchor    [2]int
 	selected  bool
 	modified  bool
@@ -704,6 +709,7 @@ func (e *Editor) rows(a *App) int { return maxInt(1, a.h-2) }
 
 func (e *Editor) HandleKey(a *App, ev *tcell.EventKey) {
 	a.status, a.statusErr = "", false // a message stays until the next key, as in the panels
+	e.free = false
 	rows := e.rows(a)
 	name := keyName(ev)
 	shift := strings.Contains(name, "Shift+")
@@ -791,21 +797,18 @@ func (e *Editor) HandleKey(a *App, ev *tcell.EventKey) {
 	case "Ctrl+Up":
 		if e.top > 0 {
 			e.top--
-			if e.row >= e.top+rows {
-				e.row--
-				// The line above can be shorter; a column past its end made
-				// the next keystroke slice beyond the line.
-				e.clampCursor()
-			}
 		}
+		// The cursor stays on screen (it can be far off after the wheel).
+		// The line it lands on can be shorter; a column past its end made
+		// the next keystroke slice beyond the line.
+		e.row = clampInt(e.row, e.top, e.top+rows-1)
+		e.clampCursor()
 		return
 	case "Ctrl+Down":
 		if e.top < len(e.lines)-1 {
 			e.top++
-			if e.row < e.top {
-				e.row++
-			}
 		}
+		e.row = clampInt(e.row, e.top, e.top+rows-1)
 		e.clampCursor()
 		return
 	}
@@ -953,6 +956,103 @@ func (e *Editor) close(a *App) {
 	})
 }
 
+// ---------------------------------------------------------------- mouse
+
+// colAt returns the rune index in line that display column vx falls on,
+// the line's length when it is past the end.
+func (e *Editor) colAt(line []rune, vx int) int {
+	x := 0
+	for i, ch := range line {
+		w := runewidth.RuneWidth(ch)
+		if ch == '\t' {
+			w = e.tabSize - x%e.tabSize
+		}
+		if vx < x+w {
+			return i
+		}
+		x += w
+	}
+	return len(line)
+}
+
+// posAt returns the text position under a screen cell. Rows outside the
+// text area map to the lines just beyond it, which is what lets a drag
+// past the edge scroll.
+func (e *Editor) posAt(x, y int) (row, col int) {
+	row = clampInt(e.top+y-1, 0, len(e.lines)-1)
+	return row, e.colAt(e.lines[row], e.left+maxInt(0, x))
+}
+
+// scroll moves the view without the cursor (the wheel). The cursor keeps
+// its place in the text, so a selection survives looking elsewhere.
+func (e *Editor) scroll(a *App, dy, dx int) {
+	rows := e.rows(a)
+	e.top = clampInt(e.top+dy, 0, maxInt(0, len(e.lines)-rows))
+	if dx != 0 {
+		widest := 0
+		for i := e.top; i < e.top+rows && i < len(e.lines); i++ {
+			widest = maxInt(widest, e.visualCol(e.lines[i], len(e.lines[i])))
+		}
+		// No further right than the end of the longest line on screen.
+		e.left = clampInt(e.left+dx, 0, maxInt(e.left, widest-a.w+1))
+	}
+	e.free = true
+}
+
+// HandleMouse: the wheel scrolls the view, a click puts the cursor there
+// (Shift+click selects up to it), a double click selects the word.
+func (e *Editor) HandleMouse(a *App, ev *tcell.EventMouse) {
+	if dy, dx := wheelDelta(ev); dy != 0 || dx != 0 {
+		e.scroll(a, dy, dx)
+		return
+	}
+	if ev.Buttons()&tcell.ButtonPrimary == 0 {
+		return
+	}
+	x, y := ev.Position()
+	e.dragging = y >= 1 && y <= e.rows(a) // not the title or the key bar
+	if !e.dragging {
+		return
+	}
+	a.status, a.statusErr = "", false
+	e.free = false // the place clicked is on screen
+	row, col := e.posAt(x, y)
+	now := time.Now()
+	double := now.Sub(e.clickTime) < doubleClick && e.clickPos == [2]int{row, col}
+	e.clickTime, e.clickPos = now, [2]int{row, col}
+	if line := e.lines[row]; double && col < len(line) && isWordRune(line[col]) {
+		from, to := col, col+1
+		for from > 0 && isWordRune(line[from-1]) {
+			from--
+		}
+		for to < len(line) && isWordRune(line[to]) {
+			to++
+		}
+		e.anchor, e.selected = [2]int{row, from}, true
+		e.row, e.col, e.wantCol = row, to, to
+		e.clickTime = time.Time{}
+		return
+	}
+	e.moveWith(ev.Modifiers()&tcell.ModShift != 0, func() { e.row, e.col, e.wantCol = row, col, col })
+}
+
+// HandleDrag selects from where the button went down to where the mouse
+// is now. One row beyond the text counts as the next line out of view, so
+// dragging over the edge scrolls a line per movement.
+func (e *Editor) HandleDrag(a *App, x, y int) {
+	if !e.dragging {
+		return
+	}
+	row, col := e.posAt(x, clampInt(y, 0, e.rows(a)+1))
+	if row == e.row && col == e.col {
+		return
+	}
+	if !e.selected {
+		e.anchor, e.selected = [2]int{e.row, e.col}, true
+	}
+	e.row, e.col, e.wantCol = row, col, col
+}
+
 // ---------------------------------------------------------------- drawing
 
 // visualCol returns the display column of rune index col in line.
@@ -972,19 +1072,23 @@ func (e *Editor) Draw(a *App) {
 	th := a.theme
 	rows := e.rows(a)
 	a.fill(0, 0, a.w, a.h, th.Viewer)
-	// Keep the cursor visible.
-	if e.row < e.top {
-		e.top = e.row
-	}
-	if e.row >= e.top+rows {
-		e.top = e.row - rows + 1
-	}
+	// Keep the cursor visible, unless the wheel has taken the view elsewhere.
 	cx := e.visualCol(e.lines[e.row], e.col)
-	if cx < e.left {
-		e.left = cx
-	}
-	if cx >= e.left+a.w {
-		e.left = cx - a.w + 1
+	if e.free {
+		e.top = clampInt(e.top, 0, len(e.lines)-1)
+	} else {
+		if e.row < e.top {
+			e.top = e.row
+		}
+		if e.row >= e.top+rows {
+			e.top = e.row - rows + 1
+		}
+		if cx < e.left {
+			e.left = cx
+		}
+		if cx >= e.left+a.w {
+			e.left = cx - a.w + 1
+		}
 	}
 
 	// Title bar.
@@ -1039,7 +1143,11 @@ func (e *Editor) Draw(a *App) {
 			a.print(maxInt(0, x-e.left), y, 1, selSt, " ")
 		}
 	}
-	a.screen.ShowCursor(cx-e.left, 1+e.row-e.top)
+	if e.row >= e.top && e.row < e.top+rows && cx >= e.left && cx < e.left+a.w {
+		a.screen.ShowCursor(cx-e.left, 1+e.row-e.top)
+	} else {
+		a.screen.HideCursor() // scrolled out of view by the wheel
+	}
 
 	foot := " F2 Save  Shift+F2 Save as  F7 Find  Shift+F7 Next  Ctrl+F7 Replace  Alt+F8 Go to  Ctrl+Z Undo  Ctrl+Y Del line  F1 Keys  Esc Exit "
 	a.fill(0, a.h-1, a.w, 1, th.KeyLabel)
@@ -1085,6 +1193,13 @@ const editorHelp = `near editor keys (modelled on FAR's editor)
   Insert                              Toggle insert / overwrite
   Tab                                 Insert a tab character
   Enter                               New line, keeping the indentation
+
+  Mouse wheel                         Scroll the text; the cursor stays where
+                                      it is and the next key returns to it
+  Shift+wheel                         Scroll sideways
+  Click, Shift+click                  Place the cursor / select up to there
+  Drag                                Select
+  Double click                        Select the word
 
 Line endings (LF or CRLF) and a UTF-8 byte order mark are preserved on save.
 A file that is not UTF-8 is edited as Windows-1252 (the title says CP1252)

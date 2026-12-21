@@ -106,7 +106,10 @@ reaches panels that are not on screen.
 **Dialogs** are anything drawn over the panels: `Dialog` interface = `HandleKey(a, ev)` +
 `Draw(a)`. Input, confirm, list (menus/histories), text (notes), mass rename, search, viewer,
 diff viewer and the editor are all dialogs on one stack. Callbacks run after `a.pop()`, so a
-callback may push the next dialog (menus → submenus, replace loop, save prompts). The
+callback may push the next dialog (menus → submenus, replace loop, save prompts). A dialog
+gets the mouse only if it also implements `mouseDialog` (presses and wheel; `wheelDelta` in
+`mouse.go` turns the wheel into lines/columns) and drags only as a `dragDialog` — the
+editor is the one that does (`decisions/editor-wheel-scrolls-the-view-not-the-cursor.md`). The
 `ListDialog.OnKey` hook is how histories implement Delete/Ctrl+T/Shift+Enter. A list with
 `Menu` set also takes Right into a submenu (`ListItem.Sub`) and Left/Backspace out of it.
 Both menu kinds nest by passing a `back func()` that reopens the level above

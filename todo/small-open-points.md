@@ -22,6 +22,14 @@ One file for the minor items; promote any of them to its own file if it grows.
   override); mention in README.
 - Search results within the `search_max_results` cap are whatever map iteration yields;
   sorted alphabetically afterwards. Relevance ordering (prefix matches first) would be nicer.
+- Mouse in dialogs (added 2026-12-21 with the editor's wheel/click/drag,
+  `decisions/editor-wheel-scrolls-the-view-not-the-cursor.md`): still keyboard-only are the
+  input fields (`LineEdit`: click to place the cursor, drag to select), the Commands box of
+  the user-menu item dialog (`TextArea` in `usermenu.go`: wheel, click), buttons of
+  `ConfirmDialog`/`CopyMoveDialog` (click), and the viewer has no text selection by mouse.
+  A dialog opts in by implementing `mouseDialog`/`dragDialog` (`dialogs.go`). The editor's
+  drag past the top/bottom edge scrolls only while the mouse moves; a timer would make it
+  scroll while held still.
 - The `menukey_windows.go` poller runs for the whole process even if the Menu key is unbound.
 
 ## Acceptance

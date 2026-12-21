@@ -153,7 +153,10 @@ FAR Manager. One static binary; runs on Linux, macOS and Windows.
   `Ctrl+F7` replace, `Alt+F8` go to line, `Ctrl+Z`/`Ctrl+Shift+Z` undo/redo,
   `Ctrl+Y` delete line, `Ctrl+K` delete to end of line, `Shift`+movement
   selects, `Ctrl+C`/`Ctrl+X`/`Ctrl+V`, `Insert` toggles overwrite, `F1` lists
-  the keys. CRLF and a UTF-8 BOM are preserved. `Ctrl+F4` uses the external
+  the keys. With the mouse: the wheel scrolls the text without moving the
+  cursor (the next key returns to it), a click places the cursor, a drag or
+  `Shift`+click selects, a double click selects the word.
+  CRLF and a UTF-8 BOM are preserved. `Ctrl+F4` uses the external
   editor; `internal_editor = false` makes that the default.
 - **Mass rename** (`Ctrl+F6`): regex find/replace with `$1` groups, a `{n}`
   counter with start/step/padding, `{name}` `{ext}` `{date}` `{time}` `{parent}`
@@ -286,8 +289,11 @@ FAR Manager. One static binary; runs on Linux, macOS and Windows.
   separator. `Right`/`Left` open and leave submenus, Esc goes back.
 - **Mouse** (`mouse = true`): click moves the cursor and the active panel,
   double-click opens, right-click opens the context menu, the wheel scrolls;
-  menus and lists take clicks too. Hold Shift to select terminal text while
-  the mouse is enabled.
+  menus and lists take clicks too. The wheel also scrolls the viewer, the
+  diff viewer, the editor, a note and the mass rename preview — three lines a
+  notch, and sideways with `Shift` or a horizontal wheel where lines are not
+  wrapped. Hold Shift to select terminal text while the mouse is enabled
+  (terminals that do this keep Shift+click and Shift+wheel for themselves).
 - **Slow directories** (network shares, sleeping disks): a directory that
   takes longer than a third of a second to read shows a "Reading directory…"
   box with the elapsed time; `Esc` there gives up and leaves the panel where

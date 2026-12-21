@@ -19,6 +19,12 @@ type mouseDialog interface {
 	HandleMouse(a *App, ev *tcell.EventMouse)
 }
 
+// dragDialog is a mouseDialog that also follows the mouse while the left
+// button stays down after a press it was given.
+type dragDialog interface {
+	HandleDrag(a *App, x, y int)
+}
+
 // ---------------------------------------------------------------- drawing
 
 func (a *App) print(x, y, maxw int, st tcell.Style, s string) int {
@@ -908,6 +914,14 @@ func (d *TextDialog) HandleKey(a *App, ev *tcell.EventKey) {
 	if d.Col > len(d.Lines[d.Row]) {
 		d.Col = len(d.Lines[d.Row])
 	}
+}
+
+// HandleMouse: the wheel moves through the note. The box is small and its
+// view follows the cursor, so the cursor is what moves.
+func (d *TextDialog) HandleMouse(a *App, ev *tcell.EventMouse) {
+	dy, _ := wheelDelta(ev)
+	d.Row = clampInt(d.Row+dy, 0, len(d.Lines)-1)
+	d.Col = clampInt(d.Col, 0, len(d.Lines[d.Row]))
 }
 
 func (d *TextDialog) Draw(a *App) {

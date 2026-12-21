@@ -9,6 +9,37 @@ import (
 // doubleClick is the longest gap between two clicks counted as one.
 const doubleClick = 400 * time.Millisecond
 
+const wheelMask = tcell.WheelUp | tcell.WheelDown | tcell.WheelLeft | tcell.WheelRight
+
+// wheelLines is how far one notch of the wheel scrolls a text, wheelCols
+// how far a horizontal one does (the step of Left/Right in the viewers).
+const (
+	wheelLines = 3
+	wheelCols  = 8
+)
+
+// wheelDelta turns the wheel bits of a mouse event into lines and columns
+// to scroll by. Shift+wheel is the horizontal wheel of a mouse without one.
+func wheelDelta(ev *tcell.EventMouse) (dy, dx int) {
+	b := ev.Buttons()
+	switch {
+	case b&tcell.WheelUp != 0:
+		dy = -wheelLines
+	case b&tcell.WheelDown != 0:
+		dy = wheelLines
+	}
+	switch {
+	case b&tcell.WheelLeft != 0:
+		dx = -wheelCols
+	case b&tcell.WheelRight != 0:
+		dx = wheelCols
+	}
+	if ev.Modifiers()&tcell.ModShift != 0 && dx == 0 {
+		dy, dx = 0, dy/wheelLines*wheelCols
+	}
+	return dy, dx
+}
+
 // panelAt returns the panel and entry index under a screen position, or
 // -1 when the position is not on a panel's entry rows.
 func (a *App) panelAt(x, y int) (panel, entry int) {
@@ -28,16 +59,27 @@ func (a *App) panelAt(x, y int) (panel, entry int) {
 
 // handleMouse: left click moves the cursor (and the active panel), a
 // double click opens the entry, right click opens its context menu, the
-// wheel scrolls. Dialogs are keyboard-only, so clicks are ignored there.
+// wheel scrolls. A dialog gets the mouse only if it is a mouseDialog.
 func (a *App) handleMouse(ev *tcell.EventMouse) {
 	buttons := ev.Buttons()
 	pressed := buttons &^ a.lastButtons // newly pressed buttons only
-	a.lastButtons = buttons &^ (tcell.WheelUp | tcell.WheelDown | tcell.WheelLeft | tcell.WheelRight)
+	a.lastButtons = buttons &^ wheelMask
 	x, y := ev.Position()
+	if buttons&tcell.ButtonPrimary == 0 {
+		a.dragOwner = nil
+	}
 	if len(a.dialogs) > 0 {
-		// Dialogs get presses (not drags or releases) and wheel motion.
-		if md, ok := a.top().(mouseDialog); ok && (pressed != 0 || buttons&(tcell.WheelUp|tcell.WheelDown) != 0) {
-			md.HandleMouse(a, tcell.NewEventMouse(x, y, pressed|buttons&(tcell.WheelUp|tcell.WheelDown), ev.Modifiers()))
+		// Dialogs get presses and wheel motion; releases are not passed on,
+		// and a drag only goes to the dialog the button went down in.
+		top := a.top()
+		wheel := buttons & wheelMask
+		if md, ok := top.(mouseDialog); ok && (pressed != 0 || wheel != 0) {
+			if _, drags := top.(dragDialog); drags && pressed&tcell.ButtonPrimary != 0 {
+				a.dragOwner = top
+			}
+			md.HandleMouse(a, tcell.NewEventMouse(x, y, pressed|wheel, ev.Modifiers()))
+		} else if dd, ok := top.(dragDialog); ok && a.dragOwner == top && buttons&tcell.ButtonPrimary != 0 {
+			dd.HandleDrag(a, x, y)
 		}
 		return
 	}

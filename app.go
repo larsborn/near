@@ -86,6 +86,7 @@ type App struct {
 	lastClick        time.Time
 	lastClickAt      [2]int
 	lastButtons      tcell.ButtonMask
+	dragOwner        Dialog // the dialog the left button went down in, while it is held
 }
 
 // rect is a screen rectangle.
