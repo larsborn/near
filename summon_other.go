@@ -2,8 +2,31 @@
 
 package main
 
-import "github.com/gdamore/tcell/v2"
+import (
+	"os"
+	"os/signal"
+	"syscall"
 
-// watchSummon is Windows-only so far: elsewhere a global hotkey can start
-// `near -search`, but there is no way yet to ask a running NEAR for it.
-func watchSummon(tcell.Screen) {}
+	"github.com/gdamore/tcell/v2"
+)
+
+// summonSignal asks a running NEAR for its search dialog: `kill -USR1 <pid>`
+// is what setting the named event is on Windows. The pid addresses the one
+// instance whose terminal window the hotkey has activated.
+const summonSignal = syscall.SIGUSR1
+
+// watchSummon posts EventSummon each time the process receives
+// summonSignal. Only the same user (or root) can send it, and all it can do
+// is open the search dialog.
+func watchSummon(s tcell.Screen) {
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, summonSignal)
+	go func() {
+		defer guard()
+		for range ch {
+			ev := &EventSummon{}
+			ev.SetEventNow()
+			_ = s.PostEvent(ev) // dropped on a full queue: the hotkey is pressed again
+		}
+	}()
+}

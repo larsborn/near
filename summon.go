@@ -4,7 +4,7 @@ import "github.com/gdamore/tcell/v2"
 
 // EventSummon is posted when something outside NEAR asks for the search
 // dialog: a global hotkey that has just brought NEAR's window to the front
-// (see summon_windows.go). It is a request, not a key: Ctrl+F sent to the
+// (see summon_windows.go, summon_other.go). It is a request, not a key: Ctrl+F sent to the
 // window would mean "find" in the viewer, type into an input box, or be
 // bound to something else altogether.
 type EventSummon struct{ tcell.EventTime }

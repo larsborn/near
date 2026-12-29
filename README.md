@@ -351,6 +351,28 @@ for NEAR in its own console window:
 return
 ```
 
+### The search on a global hotkey (Linux, macOS, FreeBSD)
+
+There a running NEAR opens its search dialog when it receives `SIGUSR1`.
+The hotkey of the desktop runs a script that brings the terminal window of
+a NEAR to the front and signals that process, or starts `near -search` in a
+new terminal when none is running. For X11 with `xdotool`:
+
+```sh
+#!/bin/sh
+# Start NEAR in its own terminal window, titled NEAR so it can be found again.
+start() {
+    exec qterminal -e sh -c 'printf "\033]0;NEAR\007"; exec near "$@"' near "$@"
+}
+pid=$(pgrep -n -x near) || start -search            # the newest NEAR
+# The terminal's window: WINDOWID where the terminal exports a real one
+# (xterm, Konsole; QTerminal says 0), otherwise the window titled NEAR.
+win=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^WINDOWID=//p')
+[ "${win:-0}" = 0 ] && win=$(xdotool search --name '^NEAR$' | tail -n 1)
+[ -n "$win" ] && xdotool windowactivate "$win" || start -search
+kill -USR1 "$pid"
+```
+
 ## Configuration
 
 Written on first start with every default and a comment for each setting:

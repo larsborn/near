@@ -306,7 +306,9 @@ queued (`SearchDialog.dirty` + `HasPendingEvent`).
   `Local\NEAR-search-<pid>` (`summon_windows.go`), setting it posts `EventSummon` →
   `summonSearch`, and `near -search` starts with the dialog open. The global hotkey itself
   is not NEAR's; it is in the user's AutoHotkey script
-  (`decisions/search-is-summoned-by-a-named-event.md`).
+  (`decisions/search-is-summoned-by-a-named-event.md`). Elsewhere the same request is
+  `SIGUSR1` (`summon_other.go`, `decisions/search-is-summoned-by-a-signal-on-unix.md`),
+  sent by a script behind the desktop's hotkey (README).
 - A GUI program launched from NEAR on Windows can call `AttachConsole(ATTACH_PARENT_PROCESS)`
   and write over the drawn screen (Electron does). `osOpen` therefore goes through a detached
   `near -open <path>` helper with no console of its own (`platform_windows.go`,
