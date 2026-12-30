@@ -364,13 +364,16 @@ new terminal when none is running. For X11 with `xdotool`:
 start() {
     exec qterminal -e sh -c 'printf "\033]0;NEAR\007"; exec near "$@"' near "$@"
 }
-pid=$(pgrep -n -x near) || start -search            # the newest NEAR
+pid=$(pgrep -n -x -u "$(id -u)" near) || start -search   # my newest NEAR
 # The terminal's window: WINDOWID where the terminal exports a real one
 # (xterm, Konsole; QTerminal says 0), otherwise the window titled NEAR.
 win=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^WINDOWID=//p')
 [ "${win:-0}" = 0 ] && win=$(xdotool search --name '^NEAR$' | tail -n 1)
 [ -n "$win" ] && xdotool windowactivate "$win" || start -search
-kill -USR1 "$pid"
+# Signal it only once it catches SIGUSR1 (signal 10, bit 0x200 of SigCgt):
+# in the first milliseconds of a process the signal would end it instead.
+c=$(sed -n 's/^SigCgt:[[:space:]]*//p' "/proc/$pid/status"); c=${c:-000}
+[ $(( 0x${c#"${c%???}"} & 0x200 )) -ne 0 ] && kill -USR1 "$pid"
 ```
 
 ## Configuration

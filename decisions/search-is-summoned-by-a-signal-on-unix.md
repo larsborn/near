@@ -24,8 +24,17 @@ activates the terminal window of a NEAR, signals that process, and starts
 ## Consequences
 - Any process of the same user can open the search dialog of a NEAR; that is all the
   signal can do.
-- A NEAR older than this change is terminated by SIGUSR1 (the default action), so a
-  hotkey script must only be used with a version that has it.
+- A NEAR older than this change ignores SIGUSR1: the Go runtime catches every signal
+  and takes no action on this one unless it was asked for. (Corrected 2026-12-30; this
+  said such a NEAR is terminated. Measured: a NEAR signalled before its `signal.Notify`
+  lives on.)
+- What SIGUSR1 does end is a process in its first milliseconds, between exec and the
+  runtime installing its handlers, whatever the version; that is before the screen is
+  set up, so the terminal is not left in raw mode. NEAR cannot close that window. The
+  README's script does: it signals only a process whose `SigCgt` in `/proc/<pid>/status`
+  has the bit of signal 10. Hammered with signals from exec on, 5 of 6 starts died
+  without that check and 0 of 12 with it. A signal that arrives after that and before
+  `watchSummon` is lost, like one on a full queue.
 - Finding the window is the script's job. The README's script signals the newest NEAR
   and takes its window from `WINDOWID` in the process environment, or, where the
   terminal does not export a real one (QTerminal sets `WINDOWID=0`), the window titled
