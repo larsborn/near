@@ -31,6 +31,18 @@ One file for the minor items; promote any of them to its own file if it grows.
   drag past the top/bottom edge scrolls only while the mouse moves; a timer would make it
   scroll while held still.
 - The `menukey_windows.go` poller runs for the whole process even if the Menu key is unbound.
+- SIGUSR1 summon (`summon_other.go`, review of 2026-12-30): `signal.Notify` is installed by
+  `watchSummon` at `main.go:68`, after `loadConfig`, `screen.Init` and `newApp`. A signal
+  that arrives earlier takes the default action and ends the process — between
+  `screen.Init` and `watchSummon` with the terminal left in raw mode. The window is
+  milliseconds (seven tries in WSL at 0–100 ms after start did not hit it), but a hotkey
+  pressed twice in a row aims exactly there: the README script's `pgrep -n -x near` finds
+  the NEAR the first press has just started. Fix: register the signal first thing in
+  `main` (after the `-open`/`-defaults` early returns) and hand the channel to
+  `watchSummon` once the screen exists.
+- The README's hotkey script uses `pgrep -n -x near` without `-u "$(id -u)"`, so on a
+  machine with several users it can pick someone else's NEAR (the `kill` then fails and
+  nothing opens).
 
 ## Acceptance
 Each line either implemented (and removed here), promoted to its own `todo/` file, or
