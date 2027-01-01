@@ -203,7 +203,7 @@ func TestWheelScrollsPanelWithoutTheCursor(t *testing.T) {
 		t.Fatalf("the test wants the cursor scrolled out of view: cursor %d, top %d", tab.Cursor, tab.Top)
 	}
 	// (The footer still names the cursor's entry; the rows do not show it.)
-	if txt := screenText(a); strings.Contains(txt, "║w000.txt") ||!strings.Contains(txt, fmt.Sprintf("w%03d.txt", 5*wheelLines+3)) {
+	if txt := screenText(a); strings.Contains(txt, "║w000.txt") || !strings.Contains(txt, fmt.Sprintf("w%03d.txt", 5*wheelLines+3)) {
 		t.Fatalf("the view did not follow the wheel:\n%s", txt)
 	}
 	mouse(a, l.x+3, l.y+4, tcell.WheelUp, 0)
