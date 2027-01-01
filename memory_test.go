@@ -37,16 +37,20 @@ func TestFlatIndexAllocatesExactly(t *testing.T) {
 		}
 	}
 	f := buildFlatIndex(dirs)
-	if cap(f.off) != len(f.off) || cap(f.dirIx) != len(f.dirIx) || cap(f.nameIx) != len(f.nameIx) {
-		t.Errorf("index arrays regrew: off %d/%d dirIx %d/%d nameIx %d/%d",
-			len(f.off), cap(f.off), len(f.dirIx), cap(f.dirIx), len(f.nameIx), cap(f.nameIx))
+	// Exactly the names plus the room left for appends (flatSlack).
+	more := flatSlack(f.built)
+	if cap(f.off) != len(f.off)+more || cap(f.dirIx) != len(f.dirIx)+more || cap(f.nameIx) != len(f.nameIx)+more {
+		t.Errorf("index arrays regrew: off %d/%d dirIx %d/%d nameIx %d/%d, slack %d",
+			len(f.off), cap(f.off), len(f.dirIx), cap(f.dirIx), len(f.nameIx), cap(f.nameIx), more)
 	}
-	// The margin for non-ASCII lowering is 1/64; anything beyond that means
-	// append doubled the buffer.
-	if cap(f.names) > len(f.names)+len(f.names)/32+64 {
+	// The margin for non-ASCII lowering is 1/64 and the room for appends is
+	// `more` names of the average length; anything beyond that means append
+	// doubled the buffer.
+	avg := len(f.names)/f.built + 2
+	if cap(f.names) > len(f.names)+len(f.names)/32+more*avg+64 {
 		t.Errorf("name buffer regrew: len=%d cap=%d", len(f.names), cap(f.names))
 	}
-	if cap(f.lowBuf) > len(f.lowBuf)+len(f.lowBuf)/32+64 {
+	if cap(f.lowBuf) > len(f.lowBuf)+len(f.lowBuf)/32+more*(len(f.lowBuf)/len(f.dirs)+2)+64 {
 		t.Errorf("directory buffer regrew: len=%d cap=%d", len(f.lowBuf), cap(f.lowBuf))
 	}
 }

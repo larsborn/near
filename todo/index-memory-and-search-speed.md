@@ -33,6 +33,28 @@ done, each with its own decision file:
 Also worth knowing: about 200 MB of the old baseline was not NEAR's at all, see
 `todo/tcell-initial-size-is-the-scrollback-buffer.md`.
 
+## Status (2027-01-01): the 2 GB were the cache save, not the index
+
+The user saw NEAR at 2 GB (running instance: 1.6–1.8 GB, peak working set 3.47 GB). The
+index had grown to 8.86 M names in 978 k directories (329 MB cache) and settles at about
+890 MB — still ~100 bytes per name. The rest was transient and is fixed:
+
+| | before | after |
+| --- | --- | --- |
+| allocated by one cache save (every 2 min) | 1750 MB, process at 2.3–2.4 GB | 30 MB, 0.94 GB |
+| flat view compaction | 750 MB, 30 s after any change | only after 1/32 of the names changed |
+| first watcher event after a build | 126 MB copied, ~26 MB kept | nothing |
+| loading the cache | 2.9 GB allocated, peak 1.43 GB | 1.6 GB, peak 1.22 GB |
+
+See `decisions/index-cache-is-written-in-chunks.md` and
+`decisions/flat-view-is-compacted-after-enough-changes.md`. Measured with a throwaway test
+as described under "How to measure" (sampling `runtime.MemStats` every 15 ms for the peaks);
+the changed binary has not yet been watched as a live instance over a day.
+
+What a user can do about the remaining 0.9 GB without any code: `search_index_on_start =
+false` (16 MB until the first search; the developer's live config has `true`), and
+excluding trees that are never searched — see the `AppData` item below.
+
 ## What is left
 
 The 720 MB of live heap now breaks down roughly as:

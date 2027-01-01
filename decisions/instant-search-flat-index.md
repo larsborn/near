@@ -1,7 +1,7 @@
 # The index search must feel instant: flat name buffer, background search, capped counts
 
 Date: 2026-10-25
-Status: accepted
+Status: accepted; the compaction rule is superseded by flat-view-is-compacted-after-enough-changes.md
 
 ## Decision
 The search dialog never delays typing. Names are kept in one lowercased byte buffer with

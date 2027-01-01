@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"encoding/gob"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -63,6 +65,9 @@ type Index struct {
 	flatBusy    bool
 	flatAgain   bool
 	flatCompact bool // a compaction is scheduled
+	// flatChurn counts the names added and removed since the flat view was
+	// built: what the view carries as appended and as dead entries.
+	flatChurn atomic.Int64
 
 	newWatcher func() (fsWatcher, error)
 	watcher    fsWatcher
@@ -336,6 +341,7 @@ func (ix *Index) rebuildFlat() {
 	ix.mu.Unlock()
 	for {
 		ix.mu.RLock()
+		ix.flatChurn.Store(0) // changes are applied under the write lock, so none is lost
 		f := buildFlatIndex(ix.dirs)
 		ix.mu.RUnlock()
 		ix.mu.Lock()
@@ -351,15 +357,27 @@ func (ix *Index) rebuildFlat() {
 	}
 }
 
-// flatCompactAfter is how long after a change the flat view is rebuilt to
-// drop entries that vanished; new entries are appended immediately.
-const flatCompactAfter = 30 * time.Second
+// flatCompactAfter is how long after the change that made it due the flat
+// view is rebuilt to drop entries that vanished; new entries are appended
+// immediately.
+var flatCompactAfter = 30 * time.Second // a variable for the tests
 
-// scheduleFlat compacts the flat view in the background a while after the
-// last change, so bursts of watcher events cause one rebuild.
+// flatSlack is how many changes a flat view of n names takes before it is
+// compacted, and how many appended entries it is built with room for.
+//
+// Compacting builds a second view beside the first — 750 MB on a
+// whole-machine index — and nothing needs it: appended entries are
+// searched, dead ones fail the check against the map. It only stops the
+// view from growing. A machine is never quiet for long, so doing it 30 s
+// after any change meant doing it all the time
+// (decisions/flat-view-is-compacted-after-enough-changes.md).
+func flatSlack(n int) int { return max(n/32, 1024) }
+
+// scheduleFlat compacts the flat view in the background once enough has
+// changed since it was built.
 func (ix *Index) scheduleFlat() {
 	ix.mu.Lock()
-	if ix.flatCompact {
+	if ix.flatCompact || ix.flat == nil || int(ix.flatChurn.Load()) < flatSlack(ix.flat.built) {
 		ix.mu.Unlock()
 		return
 	}
@@ -440,8 +458,18 @@ func (ix *Index) Close() {
 
 // ---------------------------------------------------------------- cache
 
+// The cache file is a gob stream: one indexCache as the header, then the
+// directories as []cacheDir values of about cacheChunkBytes each.
+//
+// It used to be a single value with the whole map in it, and gob builds a
+// value's complete encoding in memory before it writes the first byte — on
+// a whole-machine index every save allocated 1.7 GB and took the process
+// from 0.9 to 2.4 GB, every two minutes. Streamed, a save needs a megabyte.
+// See decisions/index-cache-is-written-in-chunks.md.
 type indexCache struct {
-	BuiltAt  time.Time
+	BuiltAt time.Time
+	// Dirs is the whole map, in caches written before the file was
+	// streamed. Such a cache is still read, and rewritten at the next save.
 	Dirs     map[string]nameBlob
 	Count    int
 	Journals map[string]journalPos // change-journal positions the map is current to
@@ -449,12 +477,88 @@ type indexCache struct {
 	// other exclusions is not this configuration's index.
 	Roots   []string
 	Exclude []string
+	Format  int // cacheStreamed: NDirs directories follow in chunks
+	NDirs   int
 }
+
+// cacheDir is one directory of a streamed cache.
+type cacheDir struct {
+	Dir   string
+	Names nameBlob
+}
+
+const (
+	cacheStreamed   = 2       // indexCache.Format of a streamed cache
+	cacheChunkBytes = 1 << 20 // names per chunk, roughly
+)
 
 var (
 	errOldCache   = errors.New("index cache has an old format")
 	errOtherCache = errors.New("index cache was built for other search_roots or search_exclude")
+	errCacheShort = errors.New("index cache is incomplete")
 )
+
+// writeCache writes the header and then dirs in chunks.
+func writeCache(w io.Writer, hdr indexCache, dirs map[string]nameBlob) error {
+	bw := bufio.NewWriterSize(w, 1<<20)
+	enc := gob.NewEncoder(bw)
+	hdr.Dirs, hdr.Format, hdr.NDirs = nil, cacheStreamed, len(dirs)
+	if err := enc.Encode(&hdr); err != nil {
+		return err
+	}
+	chunk := make([]cacheDir, 0, 4096)
+	size := 0
+	for d, names := range dirs {
+		chunk = append(chunk, cacheDir{Dir: d, Names: names})
+		size += len(d) + len(names)
+		if size >= cacheChunkBytes || len(chunk) == cap(chunk) {
+			if err := enc.Encode(chunk); err != nil {
+				return err
+			}
+			chunk, size = chunk[:0], 0
+		}
+	}
+	if len(chunk) > 0 {
+		if err := enc.Encode(chunk); err != nil {
+			return err
+		}
+	}
+	return bw.Flush()
+}
+
+// readCache reads a cache in either form. whole reports the old
+// single-value form, which the caller should have rewritten.
+func readCache(r io.Reader) (hdr indexCache, dirs map[string]nameBlob, whole bool, err error) {
+	dec := gob.NewDecoder(bufio.NewReaderSize(r, 1<<20))
+	if err = dec.Decode(&hdr); err != nil {
+		return hdr, nil, false, err
+	}
+	if hdr.Format != cacheStreamed {
+		if hdr.Dirs == nil {
+			return hdr, nil, false, errOldCache
+		}
+		dirs, hdr.Dirs = hdr.Dirs, nil
+		return hdr, dirs, true, nil
+	}
+	if hdr.NDirs < 0 {
+		return hdr, nil, false, errCacheShort
+	}
+	// Sized up front, so the map does not grow through a dozen rehashes;
+	// the hint is bounded because the number comes from a file.
+	dirs = make(map[string]nameBlob, min(hdr.NDirs, 1<<22))
+	for len(dirs) < hdr.NDirs {
+		// A fresh slice each time: gob reuses what it is given, and the
+		// blobs of the previous chunk are in the map by now.
+		var chunk []cacheDir
+		if err = dec.Decode(&chunk); err != nil || len(chunk) == 0 {
+			return hdr, nil, false, errCacheShort
+		}
+		for _, e := range chunk {
+			dirs[e.Dir] = e.Names
+		}
+	}
+	return hdr, dirs, false, nil
+}
 
 func (ix *Index) saveCache() error {
 	ix.saveMu.Lock() // two saves at once would write one temporary file
@@ -478,7 +582,7 @@ func (ix *Index) saveCache() error {
 		}
 	}()
 	ix.mu.RLock()
-	c := indexCache{BuiltAt: ix.builtAt, Dirs: ix.dirs, Count: ix.count, Journals: ix.journals,
+	c := indexCache{BuiltAt: ix.builtAt, Count: ix.count, Journals: ix.journals,
 		Roots: ix.roots, Exclude: ix.excludeList}
 	path := ix.cacheFile
 	tmp := path + ".tmp"
@@ -487,7 +591,7 @@ func (ix *Index) saveCache() error {
 		ix.mu.RUnlock()
 		return err
 	}
-	err = gob.NewEncoder(f).Encode(&c)
+	err = writeCache(f, c, ix.dirs)
 	ix.mu.RUnlock()
 	if cerr := f.Close(); err == nil {
 		err = cerr
@@ -516,19 +620,18 @@ func (ix *Index) LoadCache() error {
 		return err
 	}
 	defer f.Close()
-	var c indexCache
-	if err := gob.NewDecoder(f).Decode(&c); err != nil {
+	c, dirs, whole, err := readCache(f)
+	if err != nil {
 		return err
-	}
-	if c.Dirs == nil {
-		return errOldCache
 	}
 	ix.mu.Lock()
 	if !slices.Equal(c.Roots, ix.roots) || !slices.Equal(c.Exclude, ix.excludeList) {
 		ix.mu.Unlock()
 		return errOtherCache
 	}
-	ix.dirs, ix.count, ix.builtAt, ix.dirty = c.Dirs, c.Count, c.BuiltAt, false
+	// A cache in the single-value form counts as unsaved, so that the next
+	// save rewrites it streamed.
+	ix.dirs, ix.count, ix.builtAt, ix.dirty = dirs, c.Count, c.BuiltAt, whole
 	ix.journals = c.Journals
 	ix.journalsLive = false // as of the last run; the catch-up brings them up to date
 	ix.mu.Unlock()
@@ -1024,6 +1127,7 @@ func (ix *Index) apply(batch []fsEvent) {
 
 	ix.mu.Lock()
 	var adds []flatAdd
+	before := ix.count
 	gone := map[string]bool{} // directories removed, whose subtrees go with them
 	for p := range removes {
 		isDir, moved := ix.removeNameLocked(p)
@@ -1055,6 +1159,7 @@ func (ix *Index) apply(batch []fsEvent) {
 			}
 		}
 	}
+	churn := before - ix.count // names that went; the ones that came are in adds
 	var newDirs []string
 	for _, p := range creates {
 		st, err := os.Lstat(p)
@@ -1076,6 +1181,7 @@ func (ix *Index) apply(batch []fsEvent) {
 		}
 	}
 	ix.dirty = true
+	ix.flatChurn.Add(int64(churn + len(adds)))
 	if ix.flat != nil {
 		ix.flat.appendEntries(adds)
 	}

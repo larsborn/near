@@ -238,8 +238,12 @@ is a native recursive `ReadDirectoryChangesW` (one handle per root); `watch.go` 
 with one watch per directory, capped by `search_watch_max_dirs`. Events are batched, a create is
 applied as remove+add (idempotent), overflow triggers a rebuild. On Windows the tests exercise
 both backends (`TestWatcherNative`, `TestWatcherPortable`); the fsnotify path is what Linux runs.
-Cache is a gob of the map in the config dir; an old-format cache is rejected and rebuilt,
-and so is one built for other `search_roots`/`search_exclude`
+Cache is a gob *stream* in the config dir — a header, then the directories in ~1 MB chunks
+(`writeCache`/`readCache`): gob holds a whole value in memory before writing it, and the map
+as one value made every save allocate 1.7 GB (`decisions/index-cache-is-written-in-chunks.md`).
+Never encode the map, or anything else of the index's size, as a single gob value. The
+single-value cache of earlier versions is still read and then rewritten; older formats are
+rejected and rebuilt, and so is a cache built for other `search_roots`/`search_exclude`
 (`decisions/index-cache-belongs-to-its-roots.md`).
 `saveCache` moves those positions to "now" only while `journalsLive` — a working watcher has
 applied everything since they were taken; after `Build` they stay at the pre-walk marks until
@@ -254,14 +258,17 @@ truth (results are verified against it, so stale entries are skipped). Directori
 `dirs` plus one `lowBuf`/`lowOff` byte buffer of their lowercased forms, and `dirIndex` binary
 searches the sorted `dirs[:dirsBuilt]` rather than keeping a map of all 846 k of them. The view is built after
 `Build`/`LoadCache`, appended to in `apply` (map removals swap the last name into the hole and
-re-append it), and compacted by a rebuild `flatCompactAfter` after the last change. Counting
+re-append it), and compacted by a rebuild only once `flatChurn` reaches `flatSlack` — a
+rebuild is a second 750 MB view beside the first, and it is built with that much room for
+appends (`decisions/flat-view-is-compacted-after-enough-changes.md`). Counting
 stops at `searchCountCap`. On the developer's 5M-name index every query is < 50 ms.
 The index is also the whole memory footprint: `buildFlatIndex` measures the map and allocates
 its buffers exactly (an estimate made `append` copy a 190 MB buffer), and `releaseMemory`
 (`memory.go`) runs after start-up, after `EventIndexDone` and after each compaction to call
 `debug.FreeOSMemory` and scale GOGC to a fixed 384 MB of headroom
 (`decisions/index-memory-is-returned-to-the-system.md`). Together with the blobs and the lazy
-load, 2886 MB resident became 755 MB when searching and 16 MB when not; `todo/index-memory-and-search-speed.md`
+load, 2886 MB resident became 755 MB when searching and 16 MB when not (about 100 bytes per
+name: 0.9 GB on the 8.86 M names of 2027-01); `todo/index-memory-and-search-speed.md`
 has the breakdown of what is left and how to measure it.
 
 **Editor** (`editor.go`): lines as `[][]rune`; every mutation goes through `edit(r1,c1,r2,c2,ins)`

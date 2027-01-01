@@ -95,7 +95,7 @@ const searchCountCap = 10000
 // copy it to a buffer of twice the size — a transient of several hundred
 // megabytes that the process keeps. One pass over the map costs far less.
 func buildFlatIndex(dirs map[string]nameBlob) *flatIndex {
-	keys := make([]string, 0, len(dirs))
+	keys := make([]string, 0, len(dirs)+flatSlack(len(dirs)))
 	total, nameBytes, keyBytes := 0, 0, 0
 	for d, names := range dirs {
 		keys = append(keys, d)
@@ -114,15 +114,26 @@ func buildFlatIndex(dirs map[string]nameBlob) *flatIndex {
 	nameCap += nameCap / 64
 	lowCap := keyBytes + len(keys)
 	lowCap += lowCap / 64
+	// Room for what the watcher appends before the view is compacted
+	// (flatSlack), at the average size. Built exactly full, the first
+	// change made append move every buffer to one a quarter larger: 126 MB
+	// copied on a whole-machine index, and the quarter then kept.
+	more := flatSlack(total)
+	moreDirs := 0
+	if total > 0 {
+		nameCap += more * (nameBytes/total + 2)
+		moreDirs = more * len(keys) / total
+		lowCap += moreDirs * (keyBytes/len(keys) + 2)
+	}
 	f := &flatIndex{
 		dirs:      keys,
 		dirsBuilt: len(keys),
 		lowBuf:    make([]byte, 0, lowCap),
-		lowOff:    make([]int32, 1, len(keys)+1),
+		lowOff:    make([]int32, 1, len(keys)+1+moreDirs),
 		dirFrom:   make([]int32, len(keys)+1),
-		off:       make([]int32, 0, total+1),
-		dirIx:     make([]int32, 0, total),
-		nameIx:    make([]int32, 0, total),
+		off:       make([]int32, 0, total+1+more),
+		dirIx:     make([]int32, 0, total+more),
+		nameIx:    make([]int32, 0, total+more),
 		names:     make([]byte, 0, nameCap),
 	}
 	f.names = append(f.names, '\n')
