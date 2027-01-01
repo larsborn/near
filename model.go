@@ -48,6 +48,7 @@ type Tab struct {
 	Entries  []Entry
 	Cursor   int
 	Top      int
+	free     bool // the wheel moved the view away from the cursor; the next key or click brings it back
 	Selected map[string]bool
 	Sort     SortMode
 	SortRev  bool
@@ -160,16 +161,28 @@ func (t *Tab) SetCursorOn(name string) bool {
 	return false
 }
 
-// EnsureVisible adjusts Top so that the cursor is within rows visible rows.
+// Scroll moves the view by delta rows without the cursor (the wheel). The
+// cursor keeps its entry and may leave the view until the next key or click.
+func (t *Tab) Scroll(delta, rows int) {
+	t.EnsureVisible(rows) // start from what is on screen
+	t.free = true
+	t.Top += delta
+	t.EnsureVisible(rows) // keeps Top within the listing
+}
+
+// EnsureVisible adjusts Top so that the cursor is within rows visible rows,
+// unless the wheel has taken the view elsewhere; Top stays within the listing.
 func (t *Tab) EnsureVisible(rows int) {
 	if rows < 1 {
 		rows = 1
 	}
-	if t.Cursor < t.Top {
-		t.Top = t.Cursor
-	}
-	if t.Cursor >= t.Top+rows {
-		t.Top = t.Cursor - rows + 1
+	if !t.free {
+		if t.Cursor < t.Top {
+			t.Top = t.Cursor
+		}
+		if t.Cursor >= t.Top+rows {
+			t.Top = t.Cursor - rows + 1
+		}
 	}
 	if t.Top > len(t.Entries)-rows {
 		t.Top = len(t.Entries) - rows

@@ -59,7 +59,8 @@ func (a *App) panelAt(x, y int) (panel, entry int) {
 
 // handleMouse: left click moves the cursor (and the active panel), a
 // double click opens the entry, right click opens its context menu, the
-// wheel scrolls. A dialog gets the mouse only if it is a mouseDialog.
+// wheel scrolls the listing under it without moving the cursor. A dialog
+// gets the mouse only if it is a mouseDialog.
 func (a *App) handleMouse(ev *tcell.EventMouse) {
 	buttons := ev.Buttons()
 	pressed := buttons &^ a.lastButtons // newly pressed buttons only
@@ -99,14 +100,14 @@ func (a *App) handleMouse(ev *tcell.EventMouse) {
 	t := a.panels[panel].Tab()
 	switch {
 	case buttons&tcell.WheelUp != 0:
-		t.MoveCursor(-3)
+		t.Scroll(-wheelLines, a.listRows(panel))
 	case buttons&tcell.WheelDown != 0:
-		t.MoveCursor(3)
+		t.Scroll(wheelLines, a.listRows(panel))
 	case pressed&tcell.ButtonPrimary != 0:
 		a.active = panel
 		a.qsActive = false
 		if entry >= 0 {
-			t.Cursor = entry
+			t.Cursor, t.free = entry, false
 			now := time.Now()
 			if now.Sub(a.lastClick) < doubleClick && a.lastClickAt == [2]int{panel, entry} {
 				a.lastClick = time.Time{}
@@ -118,7 +119,7 @@ func (a *App) handleMouse(ev *tcell.EventMouse) {
 	case pressed&tcell.ButtonSecondary != 0:
 		a.active = panel
 		if entry >= 0 {
-			t.Cursor = entry
+			t.Cursor, t.free = entry, false
 			a.showContextMenu()
 		}
 	}

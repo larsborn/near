@@ -455,6 +455,12 @@ func (a *App) dispatch(ev tcell.Event) {
 
 func (a *App) handleKey(ev *tcell.EventKey) {
 	a.sel = conSelection{} // a key drops the console marking
+	// ... and ends what the wheel did: the panels show their cursor again.
+	for _, p := range a.panels {
+		for _, t := range p.Tabs {
+			t.free = false
+		}
+	}
 	if len(a.dialogs) > 0 {
 		a.top().HandleKey(a, ev)
 		return

@@ -291,8 +291,9 @@ FAR Manager. One static binary; runs on Linux, macOS and Windows.
   in Finder, Quick Look and Get Info. NEAR's own actions follow after a
   separator. `Right`/`Left` open and leave submenus, Esc goes back.
 - **Mouse** (`mouse = true`): click moves the cursor and the active panel,
-  double-click opens, right-click opens the context menu, the wheel scrolls;
-  menus and lists take clicks too. The wheel also scrolls the viewer, the
+  double-click opens, right-click opens the context menu, the wheel scrolls
+  the listing under it and leaves the cursor on its entry (the next key or
+  click brings the view back to it); menus and lists take clicks too. The wheel also scrolls the viewer, the
   diff viewer, the editor, a note and the mass rename preview — three lines a
   notch, and sideways with `Shift` or a horizontal wheel where lines are not
   wrapped. Hold Shift to select terminal text while the mouse is enabled

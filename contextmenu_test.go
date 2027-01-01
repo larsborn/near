@@ -1,6 +1,9 @@
 package main
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -173,11 +176,76 @@ func TestMouseClicksAndContextMenu(t *testing.T) {
 	if !strings.HasSuffix(a.tab().Path, "gamma") {
 		t.Fatalf("double click should enter gamma: %s", a.tab().Path)
 	}
-	// Wheel scrolls the cursor.
-	key(a, "Esc")
-	a.tab().Cursor = 0
-	a.handleEvent(tcell.NewEventMouse(l.x+3, l.y+4, tcell.WheelDown, 0))
-	if a.tab().Cursor != 3 {
-		t.Fatalf("wheel: cursor=%d", a.tab().Cursor)
+}
+
+// The wheel scrolls a panel's listing and leaves the cursor on its entry;
+// the next key or click brings the view back to the cursor.
+func TestWheelScrollsPanelWithoutTheCursor(t *testing.T) {
+	a, data := testApp(t)
+	for i := 0; i < 100; i++ {
+		os.WriteFile(filepath.Join(data, fmt.Sprintf("w%03d.txt", i)), nil, 0o644)
+	}
+	a.reloadAll()
+	a.draw()
+	tab := a.tab()
+	tab.SetCursorOn("w000.txt")
+	a.draw()
+	cur, top := tab.Cursor, tab.Top
+	l := a.panelRect[0]
+	rows := a.listRows(0)
+	for i := 0; i < 5; i++ {
+		mouse(a, l.x+3, l.y+4, tcell.WheelDown, 0)
+	}
+	if tab.Cursor != cur || tab.Top != top+5*wheelLines {
+		t.Fatalf("wheel down: cursor %d (was %d), top %d (was %d)", tab.Cursor, cur, tab.Top, top)
+	}
+	if tab.Cursor >= tab.Top {
+		t.Fatalf("the test wants the cursor scrolled out of view: cursor %d, top %d", tab.Cursor, tab.Top)
+	}
+	// (The footer still names the cursor's entry; the rows do not show it.)
+	if txt := screenText(a); strings.Contains(txt, "║w000.txt") ||!strings.Contains(txt, fmt.Sprintf("w%03d.txt", 5*wheelLines+3)) {
+		t.Fatalf("the view did not follow the wheel:\n%s", txt)
+	}
+	mouse(a, l.x+3, l.y+4, tcell.WheelUp, 0)
+	if tab.Cursor != cur || tab.Top != top+4*wheelLines {
+		t.Fatalf("wheel up: cursor %d, top %d", tab.Cursor, tab.Top)
+	}
+	// It stops at both ends.
+	for i := 0; i < 100; i++ {
+		mouse(a, l.x+3, l.y+4, tcell.WheelDown, 0)
+	}
+	if tab.Top != len(tab.Entries)-rows || tab.Cursor != cur {
+		t.Fatalf("wheel at the end: top %d, want %d", tab.Top, len(tab.Entries)-rows)
+	}
+	for i := 0; i < 100; i++ {
+		mouse(a, l.x+3, l.y+4, tcell.WheelUp, 0)
+	}
+	if tab.Top != 0 || tab.Cursor != cur {
+		t.Fatalf("wheel at the start: top %d", tab.Top)
+	}
+	// A key goes on from the cursor, and the view comes back to it.
+	for i := 0; i < 20; i++ {
+		mouse(a, l.x+3, l.y+4, tcell.WheelDown, 0)
+	}
+	key(a, "Down")
+	if tab.Cursor != cur+1 || tab.Cursor < tab.Top || tab.Cursor >= tab.Top+rows {
+		t.Fatalf("Down after the wheel: cursor %d (was %d), top %d", tab.Cursor, cur, tab.Top)
+	}
+	// A click takes the entry under the mouse where the wheel left the view.
+	for i := 0; i < 10; i++ {
+		mouse(a, l.x+3, l.y+4, tcell.WheelDown, 0)
+	}
+	top = tab.Top
+	mouse(a, l.x+3, l.y+3+2, tcell.ButtonPrimary, 0)
+	mouse(a, l.x+3, l.y+3+2, tcell.ButtonNone, 0)
+	if tab.Cursor != top+2 || tab.Top != top {
+		t.Fatalf("click after the wheel: cursor %d, top %d, want %d and %d", tab.Cursor, tab.Top, top+2, top)
+	}
+	// The wheel over the other panel scrolls that one and changes nothing here.
+	r := a.panelRect[1]
+	cur, top = tab.Cursor, tab.Top
+	mouse(a, r.x+3, r.y+4, tcell.WheelDown, 0)
+	if a.active != 0 || tab.Cursor != cur || tab.Top != top {
+		t.Fatalf("wheel over the other panel: active %d, cursor %d, top %d", a.active, tab.Cursor, tab.Top)
 	}
 }
