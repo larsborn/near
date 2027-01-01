@@ -292,5 +292,5 @@ var actionHelp = []struct{ Action, Help string }{
 	{"folder_history", "Folders history (Enter goes, the new-tab key opens a tab, Delete removes)"},
 	{"file_history", "View / edit history (Enter views, F4 edits, Ctrl+Enter goes to file)"},
 	{"compare", "Compare directories (mark differences) or files side by side"},
-	{"transfers", "Background transfers (Enter shows progress, Delete cancels)"},
+	{"transfers", "Background transfers (Enter shows progress, Delete cancels, Ctrl+Up/Down reorder queued ones)"},
 }

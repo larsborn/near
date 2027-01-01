@@ -169,6 +169,32 @@ func (q *transferQueue) remove(t *transfer) {
 	t.cancel.Store(true)
 }
 
+// move shifts a waiting transfer by delta places among the waiting ones
+// (negative: earlier) and reports whether it moved. The running transfer
+// keeps its place: nothing is ever moved ahead of it or interrupted.
+func (q *transferQueue) move(t *transfer, delta int) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for i, x := range q.queue {
+		if x != t {
+			continue
+		}
+		j := clampInt(i+delta, 0, len(q.queue)-1)
+		if j == i {
+			return false
+		}
+		step := 1
+		if j < i {
+			step = -1
+		}
+		for ; i != j; i += step {
+			q.queue[i], q.queue[i+step] = q.queue[i+step], q.queue[i]
+		}
+		return true
+	}
+	return false
+}
+
 func (q *transferQueue) post(ev tcell.Event) {
 	if q.screen == nil {
 		return
@@ -384,7 +410,13 @@ func (t *transfer) describe() (label, status string) {
 	if len(s.jobs) > 0 {
 		dest = filepath.Dir(s.jobs[0].dst)
 	}
-	label = fmt.Sprintf("%s %d entries to %s", s.verb(), len(s.jobs), fitRight(dest, 40))
+	// One entry is named: queued transfers have to be told apart to be put
+	// in order.
+	what := fmt.Sprintf("%d entries", len(s.jobs))
+	if len(s.jobs) == 1 {
+		what = s.jobs[0].name
+	}
+	label = fmt.Sprintf("%s %s to %s", s.verb(), what, fitRight(dest, 40))
 	switch {
 	case s.finished && errors.Is(s.err, errCancelled):
 		status = "cancelled"
@@ -427,27 +459,69 @@ func (a *App) showTransfers() {
 		a.setStatus("No transfers yet")
 		return
 	}
-	var items []ListItem
-	for _, t := range all {
-		label, status := t.describe()
-		items = append(items, ListItem{Label: fitLeft(label, 60), Right: fitLeft(status, 24), Data: t})
-	}
-	d := a.list("Transfers", items, func(_ int, li ListItem) {
+	d := a.list("Transfers", nil, func(_ int, li ListItem) {
 		a.push(&TransferDialog{t: li.Data.(*transfer)})
 	})
+	// fill lists the transfers as they are now and puts the cursor on
+	// keep, or on the last one.
+	fill := func(keep *transfer) {
+		d.Items = d.Items[:0]
+		d.Cursor = -1
+		for i, t := range a.transfers.all() {
+			label, status := t.describe()
+			d.Items = append(d.Items, ListItem{Label: fitLeft(label, 60), Right: fitLeft(status, 24), Data: t})
+			if t == keep {
+				d.Cursor = i
+			}
+		}
+		if d.Cursor < 0 {
+			d.Cursor = len(d.Items) - 1
+		}
+	}
+	fill(nil)
 	d.Width = clampInt(a.w-10, 50, 90)
-	d.Cursor = len(items) - 1
-	d.Hint = "Enter: show   Delete: cancel a running or queued transfer   Esc: close"
+	d.Hint = "Enter: show  Delete: cancel  Ctrl+Up/Down: move a queued one  Esc: close"
 	d.OnKey = func(a *App, d *ListDialog, ev *tcell.EventKey) bool {
-		if keyName(ev) == "Delete" && d.Cursor < len(d.Items) {
-			t := d.Items[d.Cursor].Data.(*transfer)
+		var t *transfer
+		if d.Cursor >= 0 && d.Cursor < len(d.Items) {
+			t = d.Items[d.Cursor].Data.(*transfer)
+		}
+		// The list was drawn a while ago: transfers have finished and
+		// started since. Every key works on the order as it is now.
+		fill(t)
+		if t == nil {
+			return false
+		}
+		delta := 0
+		switch keyName(ev) {
+		case "Delete":
 			if !t.snapshot().finished {
 				a.transfers.remove(t)
 			}
-			_, d.Items[d.Cursor].Right = t.describe()
+			fill(t)
 			return true
+		case "Ctrl+Up":
+			delta = -1
+		case "Ctrl+Down":
+			delta = 1
+		case "Ctrl+Home":
+			delta = -1 << 20 // to the front of the waiting ones
+		case "Ctrl+End":
+			delta = 1 << 20
+		default:
+			return false
 		}
-		return false
+		s := t.snapshot()
+		switch {
+		case s.finished:
+			a.setStatus("A finished transfer has no place in the queue")
+		case !s.start.IsZero():
+			a.setStatus("The running transfer stays where it is; move the queued ones around it")
+		default:
+			a.transfers.move(t, delta)
+		}
+		fill(t)
+		return true
 	}
 }
 

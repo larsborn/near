@@ -40,7 +40,7 @@ func TestTransferQueueViewAndHistory(t *testing.T) {
 		t.Fatalf("expected the progress box, got %T", a.top())
 	}
 	txt := screenText(a)
-	for _, want := range []string{"Waiting for 2 earlier transfer(s)", "Copying 1 entries to", "done", "queued", "▶", "this one"} {
+	for _, want := range []string{"Waiting for 2 earlier transfer(s)", "Copying photo.jpg to", "Copying b.bin to", "done", "queued", "▶", "this one"} {
 		if !strings.Contains(txt, want) {
 			t.Fatalf("waiting box should list the queue, missing %q:\n%s", want, txt)
 		}

@@ -258,7 +258,10 @@ FAR Manager. One static binary; runs on Linux, macOS and Windows.
   the queued ones and its own place. The status line shows what the
   background is doing; `Ctrl+B` lists all transfers, finished ones included
   with done / cancelled / failed, `Enter` shows one's box, `Delete` cancels
-  a running or queued one. Quitting with transfers running asks first.
+  a running or queued one. `Ctrl+Up`/`Ctrl+Down` move a queued transfer
+  one place earlier or later, `Ctrl+Home`/`Ctrl+End` to the front or the
+  end of the waiting ones; the running transfer is never interrupted or
+  overtaken. Quitting with transfers running asks first.
 - **Delete to the Recycle Bin.** `F8` and `Delete` move entries to the
   Recycle Bin on Windows, the FreeDesktop trash on Linux (home trash, or
   `.Trash-<uid>` on another filesystem) and `~/.Trash` on macOS; `Shift+F8`
