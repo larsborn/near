@@ -30,6 +30,11 @@ func themeByName(name string) *Theme {
 	return farTheme()
 }
 
+// selYellow marks selected entries. It is a fixed colour, not the palette's
+// "yellow": terminals draw that one as they please (Windows Terminal's is a
+// pale #F9F1A5), and a selected file could not be told from a white folder.
+var selYellow = tcell.NewRGBColor(255, 255, 0)
+
 func farTheme() *Theme {
 	bg := tcell.ColorNavy
 	panel := tcell.StyleDefault.Background(bg).Foreground(tcell.ColorSilver)
@@ -47,9 +52,9 @@ func farTheme() *Theme {
 		File:         panel.Foreground(tcell.ColorAqua),
 		Hidden:       panel.Foreground(tcell.ColorTeal),
 		Link:         panel.Foreground(tcell.ColorLime),
-		Selected:     panel.Foreground(tcell.ColorYellow).Bold(true),
+		Selected:     panel.Foreground(selYellow).Bold(true),
 		Cursor:       tcell.StyleDefault.Background(tcell.ColorTeal).Foreground(tcell.ColorBlack),
-		CursorSel:    tcell.StyleDefault.Background(tcell.ColorTeal).Foreground(tcell.ColorYellow).Bold(true),
+		CursorSel:    tcell.StyleDefault.Background(tcell.ColorTeal).Foreground(selYellow).Bold(true),
 		Info:         panel.Foreground(tcell.ColorSilver),
 		Note:         panel.Foreground(tcell.ColorYellow),
 		Status:       tcell.StyleDefault.Background(tcell.ColorBlack).Foreground(tcell.ColorSilver),
